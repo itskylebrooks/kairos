@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test --import ./test/setup.js",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . --pretty false",
+    "check": "npm test && npm run typecheck"
   },
   "devDependencies": {
     "@types/node": "24.19.1",

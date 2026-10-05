@@ -282,7 +282,7 @@ What comes next and which known limits each step removes: [docs/ROADMAP.md](docs
 
 ## Development
 
-Plain Node 24, ESM, no runtime dependencies, no build step. `npm test` runs the test suite in fake mode against invented fixtures in temporary folders; it never touches your data. `npm run typecheck` checks the JSDoc types with TypeScript (a development dependency only). Both run on GitHub for every push. See `CLAUDE.md` for the rules and the platform quirks found so far.
+Plain Node 24, ESM, no runtime dependencies, no build step. `npm test` runs the test suite in fake mode against invented fixtures in temporary folders; it never touches your data. `npm run typecheck` checks the JSDoc types with TypeScript (a development dependency only). `npm run check` runs both, as GitHub does for every push. See `CLAUDE.md` for the rules and the platform quirks found so far.
 
 ## Credits
 

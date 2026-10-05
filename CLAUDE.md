@@ -67,7 +67,7 @@ Only governs what Kairos' tools do for Claude; nothing here changes macOS or oth
   - Tool results return `structuredContent` plus a text copy.
   - Output schemas, if ever added, use JSON Schema 2020-12 only. Draft-07 broke the Filesystem extension in cloud sessions.
 - Tests use `node:test` (`npm test`). Fake osascript and fake EventKit modes are driven by fixtures in `test/fixtures/`, so the suite never touches real data.
-- `npm run typecheck` checks the JSDoc types with `tsc` (dev dependencies only, pinned exact; never a runtime dependency). CI (`.github/workflows/ci.yml`) runs tests and the type check on every push.
+- `npm run typecheck` checks the JSDoc types with `tsc` (dev dependencies only, pinned exact; never a runtime dependency). `npm run check` runs both; CI (`.github/workflows/ci.yml`) runs it on every push, on the Node version in `.node-version`. `tsconfig.json` also flags unused locals and parameters. `.editorconfig` and `.gitattributes` match the author's other projects (UTF-8, LF, two spaces).
 - Versions: `package.json`, `package-lock.json` and `VERSION` in `src/server.js` stay equal (a test checks package.json against VERSION). Record each release in `CHANGELOG.md`.
 
 ### Health check (`src/lib/health.js`, tool `kairos_health`, terminal `src/cli/health.js`)
