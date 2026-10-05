@@ -608,7 +608,7 @@ const SETTLE_MOVE_MS = 60e3;
 async function restoreItems(e, mode) {
   const age = Date.now() - Date.parse(e.t);
   if (age < SETTLE_MOVE_MS) throw new UserError(`Mail is still syncing this move with the server; try again in ${Math.ceil((SETTLE_MOVE_MS - age) / 1000)} seconds. Moving back right away can leave a copy behind.`);
-  const keys = e.after.map((a, i) => ({ key: a.message_id, account: a.account, path: a.mailbox, id: 0 }));
+  const keys = e.after.map((a) => ({ key: a.message_id, account: a.account, path: a.mailbox, id: 0 }));
   const r = await mail(JXA_HOUSE, { action: "restore", mode, items: e.after.map((a, i) => ({ account: a.account, path: a.mailbox, message_id: a.message_id, to: e.before[i].mailbox })) });
   return r.items.map((x, i) => ({ ...x, k: keys[i] }));
 }

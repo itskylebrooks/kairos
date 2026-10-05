@@ -9,6 +9,10 @@
     "lib": ["ES2023"],
     "types": ["node"],
     "strict": false,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },
   "include": ["src/**/*.js", "scripts/**/*.js"]
