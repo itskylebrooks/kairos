@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Fixes from the code review (REVIEW.md)**
+- **Notes: a write can no longer land in another note.** Shortcuts finds notes by searching titles and text, not by exact title, so its one match could be a different note that mentions the same words (possible when the target was created or renamed seconds earlier). Before every write Kairos now checks that the note Shortcuts finds is the target, and refuses otherwise; after the write it checks that the text (or tag) arrived in the note itself and no longer reports success when it did not.
+- **Notes: `notes_replace` and `notes_edit` no longer empty a note they cannot write to.** The check above runs before anything is cleared. Before, such a note was emptied, the write refused, and the old text put back by script, which lost title and heading styles and checklists.
+- **Notes: `notes_replace` refuses notes whose checklist ticks cannot be read**, as `notes_edit` already did and the README said.
+- Notes: renaming through `notes_replace` no longer waits for Shortcuts to learn the new title; the Markdown title line renames the note.
+- `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
+
 **Organizing Notes**
 - New tools `notes_folder_create`, `notes_folder_rename` and `notes_folder_delete`: create a folder at the top level or inside another, rename it in place (emoji and accents are kept exactly), and delete a folder only when it and all its subfolders hold no notes; otherwise Kairos lists what is still inside and deletes nothing. Every change is logged and `kairos_undo` takes it back (a deleted folder comes back empty, with a new id). Renaming and deleting follow the previews setting; deleting counts against the removal limit.
 - New tools `notes_move_many` (up to 50 notes, by id) and `notes_move_folder_contents` (every note of a folder, optionally from all its subfolders, to flatten them; 100 per call): one call and one log entry per batch, undone note by note. If one note in a batch is refused, none is moved.

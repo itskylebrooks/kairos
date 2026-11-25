@@ -162,7 +162,7 @@ test("append: a copy in Recently Deleted does not count against uniqueness", asy
   const fx = fixtures({
     osascript: {
       "notes.by_name": [{ output: [{ id: N(10), folder: F(2) }, { id: N(98), folder: F(1) }] }],
-      "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ modified: T(6) }) }],
+      "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ modified: T(6), text: "Ada's café list\nBuy oat milk\ncoffee\ntea\nmore" }) }],
     },
     shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }] },
   });
@@ -202,7 +202,7 @@ test("replace: tables are not counted as attachments", async () => {
       "notes.get": [{ match: { id: N(10) }, once: true, output: withTable }, { match: { id: N(10) }, output: note({ text: "Ada's café list\nNew body\nlast line" }) }],
       "notes.clear": [{ output: { name: "Ada's café list" } }],
     },
-    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }], "Kairos: Read Note": [{ output: "matches: 1\n\t◦\tcoffee\n\t✓\ttea" }] },
+    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }], "Kairos: Read Note": [{ output: "matches: 1\nBuy oat milk\n\t◦\tcoffee\n\t✓\ttea" }] },
   });
   setFakeFixtures(fx);
   const r = await call("notes_replace", { id: N(10), markdown: "New body\n\nlast line", expected_modified: T(5) });
@@ -214,20 +214,20 @@ test("replace: rebuilds title and body through Markdown and keeps a private back
     osascript: {
       "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ name: "Plan *v2*", text: "Plan *v2*\nStep one\nDone" }) }],
       "notes.by_name": [{ match: { name: "Ada's café list" }, output: [{ id: N(10), folder: F(2) }] }, { match: { name: "Plan *v2*" }, output: [] }],
-      "notes.clear": [{ output: { name: "Plan *v2*" } }],
+      "notes.clear": [{ output: { name: "Ada's café list" } }],
     },
-    shortcuts: {
-      "Kairos: Read Note": [{ match: { name: "Ada's café list" }, output: "matches: 1\n\t◦\tcoffee\n\t✓\ttea" }, { match: { name: "Plan *v2*" }, output: "matches: 1\n" }],
-      "Kairos: Append to Note": [{ output: "matches: 1" }],
-    },
+    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }] },
   });
   setFakeFixtures(fx);
   const r = await call("notes_replace", { id: N(10), title: "Plan *v2*", markdown: "Step one\n\n- [x] Done", expected_modified: T(5) });
   assert.equal(r.replaced, true);
   const clear = fx.calls.osascript.find((c) => c.name === "notes.clear");
-  assert.deepEqual(clear.input, { id: N(10), name: "Plan *v2*" });
+  // The note keeps the name Shortcuts knows it by until the Markdown title line renames it:
+  // no lookup under the new title, which Shortcuts' index would learn only seconds later.
+  assert.deepEqual(clear.input, { id: N(10), name: "Ada's café list" });
+  assert.ok(!fx.calls.shortcuts.some((c) => c.input.name === "Plan *v2*"), "nothing is looked up under the new title");
   const append = fx.calls.shortcuts.find((c) => c.name === "Kairos: Append to Note");
-  assert.deepEqual(append.input, { name: "Plan *v2*", markdown: "# Plan \\*v2\\*\n\nStep one\n\n- [x] Done" });
+  assert.deepEqual(append.input, { name: "Ada's café list", markdown: "# Plan \\*v2\\*\n\nStep one\n\n- [x] Done" });
 
   const dir = join(dataDir, "backups", "notes");
   assert.equal(statSync(dir).mode & 0o777, 0o700);
@@ -257,7 +257,7 @@ test("shared: creating in a shared folder or appending to a shared note needs al
     osascript: {
       "notes.folders": [{ output: sharedFolders }],
       "notes.by_name": [{ match: { name: "Team plan" }, output: [{ id: N(30), folder: F(4), created }] }, { output: [{ id: N(10), folder: F(2) }] }],
-      "notes.get": [{ match: { id: N(30) }, output: note({ id: N(30), name: "Team plan", folder: F(4), created }) }, { match: { id: N(10) }, once: true, output: note({ shared: true }) }, { match: { id: N(10) }, output: note({ shared: true, modified: T(6) }) }],
+      "notes.get": [{ match: { id: N(30) }, output: note({ id: N(30), name: "Team plan", folder: F(4), created }) }, { match: { id: N(10) }, once: true, output: note({ shared: true }) }, { match: { id: N(10) }, once: true, output: note({ shared: true }) }, { match: { id: N(10) }, output: note({ shared: true, modified: T(6), text: "Ada's café list\nBuy oat milk\ncoffee\ntea\nx" }) }],
     },
     shortcuts: { "Kairos: Create Note": [{ output: "created" }], "Kairos: Append to Note": [{ output: "matches: 1" }] },
   });
@@ -287,7 +287,7 @@ test("replace preview: what will happen, checks included, nothing written", asyn
   assert.match(p.summary, /^Replace the whole text of "Ada's café list" \(iCloud\/Notes, about \d+ characters now\) with 8 characters of new Markdown, and rename it to "Ada's list v2"\. The old text is saved to a private backup first\.$/);
   assert.equal(p.new_text_start, "New body");
   await rejectsUser(preview({ id: N(10), markdown: "x", expected_modified: T(4) }), /changed since it was read/);
-  assert.equal(fx.calls.shortcuts, undefined);
+  assert.ok(fx.calls.shortcuts.every((c) => c.name === "Kairos: Read Note"), "only the read shortcut ran");
   assert.ok(!fx.calls.osascript.some((c) => /clear|set_body/.test(c.name)), "nothing written");
 });
 
@@ -313,4 +313,62 @@ test("list: a bare modified_until date includes that day", async () => {
   const day = SCAN.map((n) => new Date(n.modified)).sort((a, b) => b - a)[0];
   const bare = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
   assert.equal((await call("notes_list", { modified_until: bare })).total, SCAN.length, "the newest note's own day is included");
+});
+
+/* ---------- Shortcuts finds notes by a word search over titles and text, not by exact title ---------- */
+
+test("a write is refused before anything changes when Shortcuts finds two notes for the title", async () => {
+  for (const [tool, args] of [["notes_append", { markdown: "more" }], ["notes_replace", { markdown: "new", expected_modified: T(5) }], ["notes_tag", { add: ["draft"] }]]) {
+    const fx = fixtures({ shortcuts: { "Kairos: Read Note": [{ output: "matches: 2\n" }] } });
+    setFakeFixtures(fx);
+    await rejectsUser(call(tool, { id: N(10), ...args }), /Nothing was changed.*another note mentions this note's title words/s);
+    assert.ok(fx.calls.shortcuts.every((c) => c.name === "Kairos: Read Note"), `${tool}: no write shortcut ran`);
+    assert.ok(!fx.calls.osascript.some((c) => /clear|set_body/.test(c.name)), `${tool}: the note was not emptied`);
+  }
+});
+
+test("a write is refused when the one note Shortcuts finds is a different note", async () => {
+  // Another note mentions "Ada's café list" in its text, and the search finds only that one.
+  const fx = fixtures({ shortcuts: { "Kairos: Read Note": [{ output: "matches: 1\nThings to ask about Ada's café list next week\nBring the invoice" }] } });
+  setFakeFixtures(fx);
+  await rejectsUser(call("notes_append", { id: N(10), markdown: "more" }), /Nothing was changed.*a different note that mentions the same words/s);
+  await rejectsUser(call("notes_replace", { id: N(10), markdown: "new", expected_modified: T(5) }), /checklist ticks could not be read|a different note/);
+  assert.ok(fx.calls.shortcuts.every((c) => c.name === "Kairos: Read Note"));
+  // The same Body is not trusted for reading either: ticks stay unknown rather than taken from another note.
+  setFakeFixtures(fixtures({ shortcuts: { "Kairos: Read Note": [{ output: "matches: 1\nOther note\n\t✓\tcoffee\n\t✓\ttea" }] } }));
+  assert.equal((await call("notes_read", { id: N(10) })).checklists, "unknown");
+});
+
+test("the Body check: the note's own text passes with marks, tags and attachment text added; other notes fail", async () => {
+  const { bodyBelongsTo } = await import("../src/apps/notes.js");
+  const n = note();
+  assert.deepEqual(bodyBelongsTo(n, "Buy oat milk\n\t◦\tcoffee\n\t✓\ttea\n\n#shopping"), { ok: true });
+  assert.deepEqual(bodyBelongsTo(n, "Ada's café list\nBuy oat milk\n\t◦\tcoffee\n\t✓\ttea"), { ok: true }, "with the title line too");
+  assert.equal(bodyBelongsTo(n, "Remember Ada's café list\ncoffee").ok, false);
+  assert.equal(bodyBelongsTo(n, "").ok, false);
+  // Cyrillic and emoji compare by letters and digits.
+  assert.equal(bodyBelongsTo(note({ name: "Список 🛒", text: "Список 🛒\nМолоко и хлеб\nЁлка" }), "Молоко и хлеб\n\t◦\tЁлка").ok, true);
+  // A note that is only its title cannot be told by text: accepted when the Body is empty too.
+  assert.deepEqual(bodyBelongsTo(note({ text: "Ada's café list" }), ""), { ok: true, weak: true });
+  assert.equal(bodyBelongsTo(note({ text: "Ada's café list" }), "Some other note's long text").ok, false);
+  assert.equal(bodyBelongsTo(note({ text: "Ada's café list\n\uFFFC", attachments: [{ name: "photo.jpg" }] }), "photo.jpg").ok, true);
+});
+
+test("append: success is claimed only when the text shows up in the note itself", async () => {
+  // The shortcut says matches: 1, but the note never changes (the text went elsewhere).
+  const fx = fixtures({ shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }] } });
+  setFakeFixtures(fx);
+  const { tools: t } = await import("../src/apps/notes.js");
+  assert.ok(t);
+  await rejectsUser(call("notes_append", { id: N(10), markdown: "more" }), /did not show up in the note "Ada's café list".*another note/s);
+});
+
+test("replace: refused when checklist ticks cannot be read, before anything is emptied", async () => {
+  // The lists of the note and of the Body do not line up, so ticks are unknown.
+  const fx = fixtures({ shortcuts: { "Kairos: Read Note": [{ output: "matches: 1\nBuy oat milk\n\t◦\tcoffee" }] } });
+  setFakeFixtures(fx);
+  await rejectsUser(call("notes_replace", { id: N(10), markdown: "- coffee\n- tea", expected_modified: T(5) }), /checklist ticks could not be read.*notes_append/s);
+  const preview = tools.find((t) => t.name === "notes_replace").preview;
+  await rejectsUser(preview({ id: N(10), markdown: "x", expected_modified: T(5) }), /checklist ticks could not be read/);
+  assert.ok(!fx.calls.osascript.some((c) => /clear|set_body/.test(c.name)));
 });

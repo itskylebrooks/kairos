@@ -248,6 +248,7 @@ It checks every enabled app's permissions, Kairos' Notes shortcuts, its private 
 | "The shortcut … is not installed, or is installed twice" | Open the Shortcuts app, delete any duplicate **Kairos: …** shortcuts, then run `./install.sh` again. |
 | A Shortcuts window asks you to pick a note or type text | Click **Cancel**. Nothing is written without your choice, and Kairos never needs it. |
 | Notes stops answering Kairos (a write times out, or the answer says Notes may be stuck) | Quit Notes (Cmd+Q) and open it again. Kairos waits for Notes to settle after its own writes, but a stuck Notes needs a restart. |
+| "could not make sure the write would reach the note" | Kairos writes notes through Shortcuts, which finds a note by searching titles and text. When another note mentions the words of this note's title, Shortcuts cannot tell the two apart, and Kairos refuses rather than risk writing into the other note. Give the note a more distinctive title, then try again. |
 | "Mail is not running" | Open Mail. Kairos never opens it by itself. |
 | You moved the Kairos folder | Run `./install.sh` again from the new place, then restart Claude. macOS may ask for permissions again. |
 | Is the Music play log working? | `runtime/node-kairos src/cli/music-log.js status` shows the last snapshot and the last check. |

@@ -306,23 +306,85 @@ async function liveNotesNamed(name) {
   return all.filter((n) => !byId.get(n.folder)?.deleted);
 }
 
-/** The note's Body as Shortcuts renders it (checklist marks, tags), when it can be addressed by name. */
-async function bridgeRead(name) {
-  const live = await liveNotesNamed(name);
-  if (live.length !== 1) return { body: null, why: "another note has the same title, so it could not be read through Shortcuts" };
-  try {
-    const out = await runShortcut(SHORTCUT_READ, { name });
-    const m = /^matches: (\d+)\n?([\s\S]*)$/.exec(out);
-    if (!m || m[1] !== "1") return { body: null, why: "the read shortcut could not find the note by its title" };
-    return { body: m[2], why: null };
-  } catch (e) {
-    return { body: null, why: String(e.message || e) };
+const textKey = (s) => String(s ?? "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * Whether a Body the read shortcut returned is this note's (n read with body). Shortcuts finds
+ * notes by a word search over titles AND text (verified on macOS 27, 2026-11-25), so the one
+ * note it finds can be another note that merely mentions the title's words. The Body is the
+ * note's text without its title line: at least 60 % of the note's text (letters and digits,
+ * by line) must be in it. weak: the note holds nothing but its title, so text cannot tell.
+ * @returns {{ ok: boolean, weak?: boolean }}
+ */
+export function bodyBelongsTo(n, body) {
+  const title = textKey(n.name);
+  const lines = String(n.text ?? "").replace(/￼/g, "").split("\n").map(textKey).filter(Boolean);
+  if (lines[0] === title) lines.shift();
+  const b = textKey(body);
+  if (!lines.length) {
+    // Attachments and tags have text in the Body that scripting does not show.
+    const extras = (n.attachments?.length ?? 0) > 0 || inlineObjects(n) > 0;
+    return { ok: !b || b === title || extras, weak: true };
   }
+  const total = lines.reduce((s, l) => s + l.length, 0);
+  const found = lines.filter((l) => b.includes(l)).reduce((s, l) => s + l.length, 0);
+  return { ok: found / total >= 0.6 };
+}
+
+const bridgeMemo = new WeakMap();
+
+/**
+ * The note's Body as Shortcuts renders it (checklist marks, tags), only when Shortcuts finds
+ * exactly one note under the title and that note is this one (n read with body). One shortcut
+ * run per note object, however often it is asked.
+ * @returns {Promise<{ body: string | null, why: string | null, matches?: number, weak?: boolean }>}
+ */
+async function bridgeRead(n) {
+  if (bridgeMemo.has(n)) return bridgeMemo.get(n);
+  let r;
+  try {
+    const live = await liveNotesNamed(n.name);
+    if (live.length !== 1) r = { body: null, why: "another note has the same title, so it could not be read through Shortcuts" };
+    else {
+      const out = await runShortcut(SHORTCUT_READ, { name: n.name });
+      const m = /^matches: (\d+)\n?([\s\S]*)$/.exec(out);
+      if (!m) r = { body: null, why: "the read shortcut answered unexpectedly" };
+      else if (m[1] === "0") r = { body: null, matches: 0, why: "the read shortcut could not find the note by its title" };
+      else if (m[1] !== "1") r = { body: null, matches: Number(m[1]), why: "Shortcuts searches titles and text, and another note mentions this note's title words, so it cannot tell the two apart" };
+      else {
+        const fit = bodyBelongsTo(n, m[2]);
+        r = fit.ok ? { body: m[2], why: null, matches: 1, weak: !!fit.weak } : { body: null, matches: 1, why: "the note Shortcuts finds under this title is a different note that mentions the same words" };
+      }
+    }
+  } catch (e) {
+    r = { body: null, why: String(e.message || e) };
+  }
+  bridgeMemo.set(n, r);
+  return r;
+}
+
+/** Shortcuts' search index learns a new or renamed note a few seconds late. */
+const INDEX_MS = 8000;
+
+/**
+ * Before any write through a shortcut: the note Shortcuts would write to must be this note
+ * (n read with body). A note changed moments ago that is not found yet, or holds only its
+ * title, gets the index a few seconds first. Throws rather than risk a write to another note.
+ */
+async function assertReachable(n) {
+  let r = await bridgeRead(n);
+  const age = Date.now() - Date.parse(n.modified);
+  if ((r.weak || r.matches === 0) && age >= 0 && age < INDEX_MS) {
+    await sleep(INDEX_MS - age);
+    bridgeMemo.delete(n);
+    r = await bridgeRead(n);
+  }
+  if (r.body === null) throw new UserError(`Nothing was changed: Kairos writes through Shortcuts and could not make sure the write would reach the note "${n.name}": ${r.why}. Giving the note a more distinctive title usually helps.`);
 }
 
 /** Checklist state through the read shortcut. */
-async function bridgeItems(name) {
-  const r = await bridgeRead(name);
+async function bridgeItems(n) {
+  const r = await bridgeRead(n);
   return r.body === null ? { items: null, why: r.why } : { items: parseBridgeItems(r.body), why: null };
 }
 
@@ -344,7 +406,7 @@ export function parseTags(body) {
 async function noteTags(n) {
   const inline = inlineObjects(n);
   if (!inline) return { tags: [], sure: true };
-  const r = await bridgeRead(n.name);
+  const r = await bridgeRead(n);
   if (r.body === null) return { tags: null, sure: false, inline, why: r.why };
   const tags = parseTags(r.body);
   return { tags, sure: tags.length === inline, inline };
@@ -354,7 +416,7 @@ async function readMarkdown(n) {
   let conv = noteToMarkdown(n.body);
   let checklistNote = null;
   if (conv.checklists === "unknown") {
-    const b = await bridgeItems(n.name);
+    const b = await bridgeItems(n);
     if (b.items) conv = noteToMarkdown(n.body, b.items);
     if (conv.checklists === "unknown") checklistNote = `Lists shown as "- " may be checklists whose ticked state is unknown: ${(b.why || "list structure did not match").replace(/\.$/, "")}.`;
   }
@@ -601,8 +663,24 @@ async function appendGuarded(name, markdown, shortcut = SHORTCUT_APPEND) {
   const out = await runShortcut(shortcut, { name, markdown });
   const m = /matches: (\d+)/.exec(out);
   if (!m) throw new Error(`Append shortcut returned unexpected output: ${out.slice(0, 200)}`);
-  if (m[1] !== "1") throw new UserError(`Nothing was written: Shortcuts found ${m[1]} notes titled "${name}", and Kairos only writes when exactly one matches.`);
+  if (m[1] !== "1") throw new UserError(`Nothing was written: Shortcuts found ${m[1]} notes for "${name}" (it searches titles and text), and Kairos only writes when exactly one matches.`);
 }
+
+/**
+ * After a write through a shortcut: the note itself must have changed and hold the new text's
+ * first and last lines. The shortcut saying "matches: 1" does not prove where the text went.
+ */
+async function arrived(id, before, markdown, ms = 8000) {
+  const want = expectedTextLines(markdown).map(squash);
+  return waitFor(async () => {
+    const x = await getNote(id, { body: true });
+    if (x.modified === before.modified) return null;
+    const have = squash(x.text);
+    return want.every((w) => have.includes(w)) ? x : null;
+  }, ms);
+}
+
+const NOT_ARRIVED = (name) => `The shortcut reported success, but the new text did not show up in the note "${name}". It may have been written to another note that mentions the same words: check Notes (the newest change in "All iCloud" shows where). Nothing was logged.`;
 
 async function notesAppend({ id, markdown, position = "end", allow_shared } = /** @type {any} */ ({})) {
   const md = checkMarkdownInput(markdown).replace(/^\n+|\n+$/g, "");
@@ -614,15 +692,17 @@ async function notesAppend({ id, markdown, position = "end", allow_shared } = /*
   assertNotShared(n.shared || folderShared, allow_shared, `The note "${n.name}"`);
   // The text before the append is kept, so the append can be undone.
   const old = await readMarkdown(n);
+  await assertReachable(n);
   const backup = writeBackup(n, old);
   await appendGuarded(n.name, md, atStart ? SHORTCUT_PREPEND : SHORTCUT_APPEND);
-  const after = await waitFor(async () => { const x = await getNote(id); return x.modified !== n.modified ? x : null; }, 5000);
+  const after = await arrived(id, n, md);
+  if (!after) throw new UserError(NOT_ARRIVED(n.name));
   const { byId } = await folderTree();
   return {
-    appended: true, position, characters: md.length, ...summary(after || n, byId),
+    appended: true, position, characters: md.length, ...summary(after, byId),
     _journal: {
       action: "append", target: { kind: "note", id, title: n.name }, summary: `Added ${md.length} characters ${atStart ? "at the start of" : "to"} the note "${n.name}".`,
-      before: { title: n.name, backup }, after: { id, title: (after || n).name, modified: (after || n).modified },
+      before: { title: n.name, backup }, after: { id, title: after.name, modified: after.modified },
       undo: restorable(n, old, folderShared),
     },
   };
@@ -711,7 +791,7 @@ async function tagGuarded(name, tag, mode) {
   const out = await runShortcut(SHORTCUT_TAG, { name, tag, mode });
   const m = /matches: (\d+)/.exec(out);
   if (!m) throw new Error(`Tag shortcut returned unexpected output: ${out.slice(0, 200)}`);
-  if (m[1] !== "1") throw new UserError(`Nothing was changed: Shortcuts found ${m[1]} notes titled "${name}", and Kairos only writes when exactly one matches.`);
+  if (m[1] !== "1") throw new UserError(`Nothing was changed: Shortcuts found ${m[1]} notes for "${name}" (it searches titles and text), and Kairos only writes when exactly one matches.`);
 }
 
 /** Every check notes_tag makes, and what it would change, without writing. */
@@ -727,6 +807,7 @@ async function planTag({ id, add, remove, allow_shared } = /** @type {any} */ ({
   const before = await noteTags(n);
   if (before.tags === null && removes.length) throw new UserError(`The note's tags could not be read (${before.why}), so Kairos does not remove any.`);
   const has = (t) => !!before.tags?.some((x) => sameTag(x, t));
+  await assertReachable(n);
   return {
     n, before,
     toAdd: adds.filter((t) => !(before.sure && has(t))),
@@ -748,8 +829,18 @@ async function notesTag(a = /** @type {any} */ ({})) {
     if (!done.added.length && !done.removed.length) throw e;
     throw new UserError(`${e.message} Already changed before that: ${[...done.added.map((t) => `added #${t}`), ...done.removed.map((t) => `removed #${t}`)].join(", ")}.`);
   }
-  const after = await getNote(n.id, { body: true });
-  const now = await noteTags(after);
+  // The shortcut saying "matches: 1" does not prove which note it tagged: the note's own tags
+  // must show the change (adding a tag does not touch the note's modified date). When the tags
+  // cannot be read back, there is nothing to compare.
+  const seen = await waitFor(async () => {
+    const x = await getNote(n.id, { body: true });
+    const t = await noteTags(x);
+    if (t.tags === null) return { x, t };
+    const on = (tag) => t.tags.some((y) => sameTag(y, tag));
+    return toAdd.every(on) && !toRemove.some(on) ? { x, t } : null;
+  }, 8000, 1000);
+  if (!seen) throw new UserError(`The shortcut reported success, but the tags of the note "${n.name}" did not change. They may have been set on another note that mentions the same words: check Notes. Nothing was logged.`);
+  const after = seen.x, now = seen.t;
   const what = [...(toAdd.length ? [`added ${toAdd.map((t) => `#${t}`).join(" ")}`] : []), ...(toRemove.length ? [`removed ${toRemove.map((t) => `#${t}`).join(" ")}`] : [])].join(", ");
   return {
     changed: true, id: n.id, title: n.name, added: toAdd, removed: toRemove, tags: now.tags, ...extra,
@@ -768,7 +859,8 @@ registerUndo("notes", "tag", {
     return { summary: `On the note "${n.name}": ${[...(e.after.added.length ? [`remove ${e.after.added.map((t) => `#${t}`).join(" ")}`] : []), ...(e.after.removed.length ? [`add back ${e.after.removed.map((t) => `#${t}`).join(" ")}`] : [])].join(", ")}.` };
   },
   async run(e) {
-    const n = await writableNote(e.after.id);
+    const n = await writableNote(e.after.id, { body: true });
+    await assertReachable(n);
     for (const t of e.after.added) await tagGuarded(n.name, t, "remove");
     for (const t of e.after.removed) await tagGuarded(n.name, t, "add");
     const after = await getNote(n.id);
@@ -1287,6 +1379,10 @@ async function planReplace({ id, markdown, title, expected_modified } = /** @typ
   if (newTitle !== n.name && (await liveNotesNamed(newTitle)).length) {
     throw new UserError(`Another note is already titled "${newTitle}". Choose a unique title.`);
   }
+  // Before anything is emptied: the shortcut must be able to reach exactly this note.
+  await assertReachable(n);
+  // Lists that may be checklists with ticks Kairos cannot see would come back as plain bullets.
+  if ((await readMarkdown(n)).checklists === "unknown") throw new UserError("This note's checklist ticks could not be read, so rebuilding it could lose them. Kairos does not replace or edit it; use notes_append instead.");
   return { n, body, newTitle };
 }
 
@@ -1309,20 +1405,24 @@ async function notesReplace(a = /** @type {any} */ ({})) {
   const old = await readMarkdown(n);
   const backup = writeBackup(n, old);
 
-  // Empty the note (keeping its title as name), then let Notes build title and body from Markdown.
-  const rebuild = async (t, md) => {
+  // Empty the note, keeping the name Shortcuts already knows it by (findBy), then let Notes build
+  // title and body from Markdown: the "# Title" line becomes the note's title, so a rename needs
+  // no lookup under the new title, which Shortcuts' index would only learn seconds later.
+  const rebuild = async (title, md, findBy) => {
     await settleNote(id);
-    await notesJxa(JXA_CLEAR, { id, name: t }, WRITE_TIMEOUT_MS);
-    // Shortcuts' index learns a new title a few seconds later; write only once it does.
-    if (t !== n.name || t !== newTitle) {
-      const seen = await waitFor(async () => /^matches: 1\b/.test(await runShortcut(SHORTCUT_READ, { name: t })), 15000, 1000);
-      if (!seen) throw new UserError(`Shortcuts did not find the note under the title "${t}" in time.`);
-    }
-    await appendGuarded(t, `# ${escapeInline(t)}${md.trim() ? `\n\n${md}` : ""}`);
+    await notesJxa(JXA_CLEAR, { id, name: findBy }, WRITE_TIMEOUT_MS);
+    await appendGuarded(findBy, `# ${escapeInline(title)}${md.trim() ? `\n\n${md}` : ""}`);
   };
   const restore = async (why) => {
     try {
-      await rebuild(n.name, old.markdown);
+      // After a failed write the note carries its old name (nothing arrived) or the new title.
+      const cur = await getNote(id, { body: true });
+      if (cur.name !== n.name) {
+        // Shortcuts must find it under that title, and it must be this note, before it is emptied.
+        const seen = await waitFor(async () => { bridgeMemo.delete(cur); return (await bridgeRead(cur)).body !== null; }, 15000, 1000);
+        if (!seen) throw new UserError(`Shortcuts did not find the note under the title "${cur.name}" in time.`);
+      }
+      await rebuild(n.name, old.markdown, cur.name);
       return `${why} The previous text was written back${old.checklists === "unknown" ? " (checklist ticks may be lost)" : ""}. A copy is in ${backup}.`;
     } catch (e) {
       let putBack = false;
@@ -1334,7 +1434,7 @@ async function notesReplace(a = /** @type {any} */ ({})) {
   };
 
   try {
-    await rebuild(newTitle, body);
+    await rebuild(newTitle, body, n.name);
   } catch (e) {
     throw new UserError(await restore(`Replacing failed: ${e.message}`));
   }

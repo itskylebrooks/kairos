@@ -41,7 +41,8 @@ const fixtures = (over = {}) => ({
     "notes.by_name": [{ match: { name: TITLE }, output: [{ id: N(10), folder: F(2), created: T(1) }] }],
     ...over.osascript,
   },
-  shortcuts: { ...over.shortcuts },
+  // The read shortcut returns the note's text without its title line.
+  shortcuts: { "Kairos: Read Note": [{ match: { name: TITLE }, output: "matches: 1\nTake 2 towels and a hat.\nTake 2 towels to the beach." }], ...over.shortcuts },
 });
 const runs = (fx, name) => (fx.calls?.shortcuts ?? []).filter((c) => c.name === name).map((c) => c.input);
 
@@ -55,9 +56,9 @@ test("tags are read from the read shortcut's Body and counted against the inline
 
 test("notes_tag adds real tags in one step, skips what is there, and undo removes them", async () => {
   const fx = fixtures({
-    osascript: { "notes.get": [{ match: { id: N(10) }, once: true, output: note({ text: `${TITLE}\n\n￼` }) }, { match: { id: N(10) }, output: note(TAGGED) }] },
+    osascript: { "notes.get": [{ match: { id: N(10) }, once: true, output: note({ text: `${TITLE}\n\n￼` }) }, { match: { id: N(10) }, output: note({ ...TAGGED, modified: T(6) }) }] },
     shortcuts: {
-      "Kairos: Read Note": [{ match: { name: TITLE }, once: true, output: `matches: 1\nTake 2 towels\n\n#trip` }, { match: { name: TITLE }, output: `matches: 1\nTake 2 towels\n\n#trip #draft` }],
+      "Kairos: Read Note": [{ match: { name: TITLE }, once: true, output: `matches: 1\n\n#trip` }, { match: { name: TITLE }, output: `matches: 1\nTake 2 towels and a hat.\n\n#trip #draft` }],
       "Kairos: Tag Note": [{ output: "matches: 1" }],
     },
   });
@@ -101,7 +102,7 @@ test("notes_tag: a second match found by Shortcuts stops it with nothing changed
 
 test("notes_append position start goes through the prepend shortcut", async () => {
   const fx = fixtures({
-    osascript: { "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ modified: T(6) }) }] },
+    osascript: { "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ modified: T(6), text: `${TITLE}\nToday: sunscreen\nTake 2 towels and a hat.\nTake 2 towels to the beach.` }) }] },
     shortcuts: { "Kairos: Prepend to Note": [{ output: "matches: 1" }] },
   });
   setFakeFixtures(fx);
@@ -122,7 +123,7 @@ test("notes_edit replaces exactly one passage through the replace path, with a p
       "notes.get": [{ match: { id: N(10) }, output: note({ text: `${TITLE}\nTake 3 towels and a hat.\nTake 2 towels to the beach.` }) }],
       "notes.clear": [{ output: { name: TITLE } }],
     },
-    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }] },
+    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }], "Kairos: Read Note": [{ output: "matches: 1\nTake 3 towels and a hat.\nTake 2 towels to the beach." }] },
   });
   setFakeFixtures(fx);
   const call = server();
@@ -153,9 +154,18 @@ test("notes_edit refuses a passage that is missing or not unique, and tagged not
 test("notes_read lists tags when the note has inline items", async () => {
   setFakeFixtures(fixtures({
     osascript: { "notes.get": [{ match: { id: N(10) }, output: note(TAGGED) }] },
-    shortcuts: { "Kairos: Read Note": [{ output: "matches: 1\nTake 2 towels\n\n#trip #draft" }] },
+    shortcuts: { "Kairos: Read Note": [{ output: "matches: 1\nTake 2 towels and a hat.\n\n#trip #draft" }] },
   }));
   const r = await server()("notes_read", { id: N(10) });
   assert.deepEqual(r.tags, ["trip", "draft"], r.error);
   assert.equal(r.tags_note, undefined);
+});
+
+test("notes_tag: success is claimed only when the note's own tags show the change", async () => {
+  // The shortcut says matches: 1, but the note's tags stay as they were.
+  const fx = fixtures({ shortcuts: { "Kairos: Tag Note": [{ output: "matches: 1" }] } });
+  setFakeFixtures(fx);
+  const r = await server()("notes_tag", { id: N(10), add: ["draft"] });
+  assert.match(r.error, /tags of the note "Packing list" did not change.*another note/s);
+  assert.equal((await server()("kairos_activity", { since: "2020-01-01" })).total, 0, "nothing logged");
 });
