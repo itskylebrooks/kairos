@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+**Organizing Notes**
+- New tools `notes_folder_create`, `notes_folder_rename` and `notes_folder_delete`: create a folder at the top level or inside another, rename it in place (emoji and accents are kept exactly), and delete a folder only when it and all its subfolders hold no notes; otherwise Kairos lists what is still inside and deletes nothing. Every change is logged and `kairos_undo` takes it back (a deleted folder comes back empty, with a new id). Renaming and deleting follow the previews setting; deleting counts against the removal limit.
+- New tools `notes_move_many` (up to 50 notes, by id) and `notes_move_folder_contents` (every note of a folder, optionally from all its subfolders, to flatten them; 100 per call): one call and one log entry per batch, undone note by note. If one note in a batch is refused, none is moved.
+- Folders cannot be moved into other folders: Notes breaks a folder that a script moves (it disappears from the sidebar), so Kairos does not offer it. Move the notes instead and delete the empty folder.
+
+**Faster Notes**
+- Folder lists, note lists and search read every folder at once instead of one by one: on a library of 580 notes in 62 folders, listing folders went from about 5 s to 0.35 s, and listing or searching notes from about 2 s to under 1 s.
+
+**Docs**
+- Block quotes and inline code do show in Notes on macOS 27; Kairos reads them back as plain text, so replacing a note drops that styling. The tool descriptions and `kairos_help` say so.
+
 ## 1.0.0 (2026-10-05)
 
 **Version 1.0**

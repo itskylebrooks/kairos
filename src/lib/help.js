@@ -38,12 +38,12 @@ export const APP_HELP = {
   notes: {
     name: "Notes",
     read: ["list folders and notes", "search notes", "read a note as Markdown, with checklist ticks"],
-    write: ["create notes with real formatting (headings, lists, checklists, tables)", "add to a note", "replace a note's text (with a private backup)", "move a note to another folder", "delete a note to Recently Deleted"],
+    write: ["create notes with real formatting (headings, lists, checklists, tables)", "add to a note", "replace a note's text (with a private backup)", "move notes to another folder: one, up to 50 at once, or everything in a folder (also from its subfolders)", "delete a note to Recently Deleted", "create and rename folders (emoji kept exactly), delete empty folders"],
     readTools: ["notes_folders", "notes_list", "notes_search", "notes_read"],
-    writeTools: ["notes_create", "notes_append", "notes_replace", "notes_move", "notes_trash"],
+    writeTools: ["notes_create", "notes_append", "notes_replace", "notes_move", "notes_move_many", "notes_move_folder_contents", "notes_trash", "notes_folder_create", "notes_folder_rename", "notes_folder_delete"],
     examples: ["Find my note about the trip.", "What did I write in my notes this week?"],
-    writeExamples: ["Create a packing checklist note.", "Add 'call the landlord' to my to do note.", "Move this note to my Archive folder."],
-    limits: ["Notes are never deleted permanently: they stay in Recently Deleted for 30 days.", "Replacing text is refused for notes with checklists you cannot see ticked, attachments, or other people (shared notes).", "Locked notes are not changed.", "Ticking a single checklist item is not possible yet."],
+    writeExamples: ["Create a packing checklist note.", "Add 'call the landlord' to my to do note.", "Move this note to my Archive folder.", "Flatten my Projects folder: move every note from its subfolders into it, then delete the empty subfolders.", "Rename the folder Books to 📚 Books."],
+    limits: ["Notes are never deleted permanently: they stay in Recently Deleted for 30 days.", "Replacing text is refused for notes with checklists you cannot see ticked, attachments, or other people (shared notes).", "Locked notes are not changed.", "Ticking a single checklist item is not possible yet.", "Folders cannot be moved into another folder: Notes breaks a folder moved by script. Create the new folder, move the notes, then delete the old one.", "Only empty folders are deleted, never a folder that still holds notes.", "Block quotes and inline code show in Notes, but Kairos reads them back as plain text, so replacing a note drops that styling."],
   },
   mail: {
     name: "Mail",

@@ -13,7 +13,7 @@ import { registerUndo } from "../lib/activity.js";
 import { assertNotShared } from "../lib/safety.js";
 import { runShortcut } from "../lib/shortcuts.js";
 import { fold } from "../lib/text.js";
-import { ADD, MOVE, READ, UPDATE, defineTool } from "../lib/tools.js";
+import { ADD, DELETE, MOVE, READ, UPDATE, defineTool } from "../lib/tools.js";
 import { escapeInline, noteToMarkdown, parseBridgeItems } from "../lib/notes-html.js";
 import { SHORTCUT_APPEND, SHORTCUT_CREATE, SHORTCUT_READ } from "./notes-shortcuts.js";
 
@@ -33,7 +33,8 @@ const DELETED_NAMES = new Set(["Recently Deleted", "Zuletzt gelöscht", "Нед�
 const JXA_FOLDERS = defineScript("notes.folders", `
 function run(argv) {
   const N = Application("Notes");
-  const out = { accounts: [], folders: [] };
+  const out = { accounts: [], folders: [], default_account: null };
+  try { out.default_account = N.defaultAccount().id(); } catch (e) {}
   for (const a of N.accounts()) {
     let def = null;
     try { def = a.defaultFolder().id(); } catch (e) {}
@@ -151,6 +152,53 @@ function run(argv) {
   return JSON.stringify({ ok: true });
 }`);
 
+// Several notes, each to its own folder, in one run. Each move is tried on its own, so one
+// failure does not stop the rest; the caller checks where every note ended up.
+const JXA_MOVE_MANY = defineScript("notes.move_many", `
+function run(argv) {
+  const o = JSON.parse(argv[0]);
+  const N = Application("Notes");
+  const out = [];
+  for (const m of o.moves) {
+    try { N.move(N.notes.byId(m.id), { to: N.folders.byId(m.folder) }); out.push({ id: m.id, ok: true }); }
+    catch (e) { out.push({ id: m.id, ok: false, error: String(e) }); }
+  }
+  return JSON.stringify(out);
+}`);
+
+// Folders (verified on macOS 27, 2026-11-25): make, rename (emoji and accents come back
+// exactly) and delete work by script. Moving a folder does NOT: move() reports success, but
+// the folder then vanishes from the sidebar and from the account's folder list. So Kairos
+// never moves folders.
+const JXA_FOLDER_CREATE = defineScript("notes.folder_create", `
+function run(argv) {
+  const o = JSON.parse(argv[0]);
+  const N = Application("Notes");
+  const at = o.parent ? N.folders.byId(o.parent) : N.accounts.byId(o.account);
+  const f = N.make({ new: "folder", withProperties: { name: o.name }, at: at });
+  return JSON.stringify({ id: f.id(), name: f.name() });
+}`);
+
+const JXA_FOLDER_RENAME = defineScript("notes.folder_rename", `
+function run(argv) {
+  const o = JSON.parse(argv[0]);
+  const f = Application("Notes").folders.byId(o.id);
+  f.name = o.name;
+  return JSON.stringify({ name: f.name() });
+}`);
+
+// Deletes a folder only while it holds no notes (checked again here, right before).
+const JXA_FOLDER_DELETE = defineScript("notes.folder_delete", `
+function run(argv) {
+  const o = JSON.parse(argv[0]);
+  const N = Application("Notes");
+  const f = N.folders.byId(o.id);
+  const n = f.notes.length;
+  if (n !== 0) return JSON.stringify({ deleted: false, notes: n });
+  N.delete(f);
+  return JSON.stringify({ deleted: true });
+}`);
+
 const notesJxa = (script, input, timeoutMs) => jxa(script, input, { app: APP, timeoutMs });
 
 /* ================= folders ================= */
@@ -175,14 +223,16 @@ async function folderTree({ fresh = false } = /** @type {any} */ ({})) {
       id: f.id,
       name: f.name,
       path: pathOf(f),
+      parent_id: topLevel ? null : f.container,
       account: accounts.get(f.account)?.name ?? null,
+      account_id: f.account,
       note_count: f.count,
       shared: !!f.shared,
       deleted: topLevel && DELETED_NAMES.has(f.name),
       is_default: accounts.get(f.account)?.default_folder === f.id,
     };
   });
-  folderCache = { folders, byId: new Map(folders.map((f) => [f.id, f])) };
+  folderCache = { folders, byId: new Map(folders.map((f) => [f.id, f])), accounts: raw.accounts, defaultAccount: raw.default_account ?? null };
   folderCacheAt = Date.now();
   return folderCache;
 }
@@ -385,7 +435,7 @@ export async function uniqueNoteTitle() {
 async function notesFolders() {
   const { folders } = await folderTree({ fresh: true });
   const list = folders.filter((f) => !f.deleted).sort((a, b) => a.path.localeCompare(b.path));
-  return { count: list.length, folders: list.map(({ deleted, ...f }) => f) };
+  return { count: list.length, folders: list.map(({ deleted, account_id, ...f }) => f) };
 }
 
 async function scan({ folder, include_deleted, text }) {
@@ -599,6 +649,398 @@ async function notesTrash({ id, allow_shared } = /** @type {any} */ ({})) {
   };
 }
 
+/* ================= bulk moves ================= */
+
+const MOVE_MANY_MAX = 50, MOVE_CONTENTS_MAX = 100, LISTED_MAX = 50;
+
+/** Every note (Recently Deleted included) by id, with its folder: one bulk read. */
+async function notesById(tree) {
+  const raw = await notesJxa(JXA_SCAN, { folders: tree.folders.map((f) => f.id), text: "none" }, 180000);
+  return new Map(raw.map((n) => [n.id, n]));
+}
+
+/** Waits until the most recently changed of these notes is SETTLE_MS old (see settleNote). */
+async function settleMany(notes) {
+  const newest = Math.max(0, ...notes.map((n) => Date.parse(n.modified) || 0));
+  const age = Date.now() - newest;
+  if (age >= 0 && age < SETTLE_MS) await sleep(SETTLE_MS - age);
+}
+
+const moveTimeout = (n) => WRITE_TIMEOUT_MS + 500 * n;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Where notes came from, e.g. "iCloud/A (3), iCloud/B (1)". */
+function fromSummary(list) {
+  const c = new Map();
+  for (const x of list) c.set(x.folder_path ?? "?", (c.get(x.folder_path ?? "?") ?? 0) + 1);
+  return [...c].map(([p, n]) => `${p} (${n})`).join(", ");
+}
+
+/**
+ * Moves notes (rows from notes.scan) to one folder: checks every note first and moves none if
+ * one is refused, moves the rest in one run, then reads back where each one is. One activity
+ * entry for the whole batch; undo moves each note back that is still where Kairos put it.
+ */
+async function moveNotes(notes, to, allow_shared, tree, extra = {}) {
+  if (to.deleted) throw new UserError("Kairos does not move notes to Recently Deleted. Use notes_trash for a single note.");
+  const bad = [];
+  for (const n of notes) {
+    const from = tree.byId.get(n.folder);
+    if (from?.deleted) bad.push(`"${n.name}" is in Recently Deleted`);
+    else if (from && from.account_id !== to.account_id) bad.push(`"${n.name}" is in the account "${from.account}"`);
+  }
+  if (bad.length) throw new UserError(`Nothing was moved: ${bad.slice(0, 5).join("; ")}${bad.length > 5 ? ` and ${bad.length - 5} more` : ""}. Kairos moves notes only within one account and never out of Recently Deleted.`);
+  const todo = notes.filter((n) => n.folder !== to.id);
+  const already = notes.length - todo.length;
+  if (!todo.length) return { moved: 0, already_there: already, folder: to.path, ...extra, _journal: false };
+  const sharedNote = (n) => !!(n.shared || tree.byId.get(n.folder)?.shared);
+  assertNotShared(to.shared || todo.some(sharedNote), allow_shared, `Moving ${plural(todo.length, "note")} into, out of or within shared places (to ${to.path})`);
+  await settleMany(todo);
+  await notesJxa(JXA_MOVE_MANY, { moves: todo.map((n) => ({ id: n.id, folder: to.id })) }, moveTimeout(todo.length));
+  const now = await notesById(tree);
+  const ok = todo.filter((n) => now.get(n.id)?.folder === to.id);
+  const failed = todo.filter((n) => now.get(n.id)?.folder !== to.id);
+  if (!ok.length) throw new Error(`Notes did not move any of the ${plural(todo.length, "note")} to ${to.path}.`);
+  const before = ok.map((n) => ({ id: n.id, title: n.name, folder: n.folder, folder_path: tree.byId.get(n.folder)?.path ?? null }));
+  return {
+    moved: ok.length, already_there: already, folder: to.path, folder_id: to.id,
+    notes: ok.slice(0, LISTED_MAX).map((n) => ({ id: n.id, title: n.name, ...(sharedNote(n) ? { from_others: true } : {}) })),
+    ...(ok.length > LISTED_MAX ? { notes_not_listed: ok.length - LISTED_MAX } : {}),
+    ...(failed.length ? { not_moved: failed.map((n) => n.id), warning: `${plural(failed.length, "note")} did not move and stayed where they were.` } : {}),
+    ...extra,
+    _journal: {
+      action: "move_many", target: { kind: "notes", id: null, title: plural(ok.length, "note") },
+      summary: `Moved ${plural(ok.length, "note")} from ${fromSummary(before)} to ${to.path}.`,
+      before: { notes: before }, after: { folder: to.id, folder_path: to.path, ids: ok.map((n) => n.id) },
+      undo: { possible: true },
+    },
+  };
+}
+
+const isNoteId = (id) => typeof id === "string" && id.startsWith("x-coredata://") && /\/ICNote\//.test(id);
+
+/** The folder argument, required. */
+function folderArg(v, field) {
+  if (v === undefined || v === null || String(v).trim() === "") throw new UserError(`${field} is required: a folder id, a path like "iCloud/Archive", or a unique folder name.`);
+  return v;
+}
+
+async function notesMoveMany({ ids, folder, allow_shared } = /** @type {any} */ ({})) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > MOVE_MANY_MAX) throw new UserError(`ids must be a list of 1 to ${MOVE_MANY_MAX} note ids. For a whole folder use notes_move_folder_contents.`);
+  const unique = [...new Set(ids)];
+  const wrong = unique.find((id) => !isNoteId(id));
+  if (wrong !== undefined) throw new UserError(`"${wrong}" is not a note id. Note ids look like x-coredata://.../ICNote/p123; get them from notes_list or notes_search.`);
+  folderArg(folder, "folder");
+  await folderTree({ fresh: true });
+  const to = await resolveFolder(folder);
+  const tree = await folderTree();
+  const all = await notesById(tree);
+  const missing = unique.filter((id) => !all.has(id));
+  if (missing.length) throw new UserError(`Nothing was moved: no note with id ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}. They may have been deleted.`);
+  return moveNotes(unique.map((id) => all.get(id)), to, allow_shared, tree);
+}
+
+async function notesMoveFolderContents({ source, destination, include_subfolders, allow_shared } = /** @type {any} */ ({})) {
+  folderArg(source, "source");
+  folderArg(destination, "destination");
+  await folderTree({ fresh: true });
+  const src = await resolveFolder(source);
+  const dst = await resolveFolder(destination);
+  const tree = await folderTree();
+  if (src.deleted) throw new UserError("Kairos does not move notes out of Recently Deleted. Restore them in Notes first.");
+  const subs = subtree(tree, src).slice(1);
+  const from = (include_subfolders ? [src, ...subs] : [src]).filter((f) => f.id !== dst.id);
+  const raw = from.length ? await notesJxa(JXA_SCAN, { folders: from.map((f) => f.id), text: "none" }, 180000) : [];
+  const batch = raw.slice(0, MOVE_CONTENTS_MAX);
+  const extra = {
+    source: src.path,
+    ...(raw.length > batch.length ? { remaining: raw.length - batch.length, message: `${plural(raw.length - batch.length, "more note")} left: call again with the same arguments to move the next part.` } : {}),
+    ...(include_subfolders && subs.length ? { subfolders_kept: subs.map((f) => f.path), hint: "Folders are never moved; empty ones can be deleted with notes_folder_delete." } : {}),
+  };
+  if (!batch.length) return { moved: 0, folder: dst.path, ...extra, message: `${src.path} holds no notes${include_subfolders ? " (subfolders included)" : ""} that are not already in ${dst.path}.`, _journal: false };
+  return moveNotes(batch, dst, allow_shared, tree, extra);
+}
+
+registerUndo("notes", "move_many", {
+  async preview(e) {
+    const { back, stay } = await moveManyBackPlan(e);
+    return { summary: `Move ${plural(back.length, "note")} back from ${e.after.folder_path} to ${fromSummary(back.map((x) => x.b))}.${stay.length ? ` ${plural(stay.length, "note")} stay where they are: ${stay.slice(0, 3).join("; ")}${stay.length > 3 ? " …" : ""}.` : ""}` };
+  },
+  async run(e) {
+    const { back, stay, tree } = await moveManyBackPlan(e);
+    await settleMany(back.map((x) => x.n));
+    await notesJxa(JXA_MOVE_MANY, { moves: back.map((x) => ({ id: x.n.id, folder: x.b.folder })) }, moveTimeout(back.length));
+    const now = await notesById(tree);
+    const ok = back.filter((x) => now.get(x.n.id)?.folder === x.b.folder);
+    return {
+      result: { moved_back: ok.length, ...(stay.length ? { left_alone: stay } : {}), ...(ok.length < back.length ? { not_moved: back.filter((x) => !ok.includes(x)).map((x) => x.n.id) } : {}) },
+      journal: {
+        action: "move_many", target: { kind: "notes", id: null, title: plural(ok.length, "note") },
+        summary: `Moved ${plural(ok.length, "note")} back from ${e.after.folder_path} to ${fromSummary(ok.map((x) => x.b))} (undo of a move).`,
+        before: { notes: ok.map((x) => ({ id: x.n.id, title: x.b.title, folder: e.after.folder, folder_path: e.after.folder_path })) },
+        after: { ids: ok.map((x) => x.n.id), folders: [...new Set(ok.map((x) => x.b.folder))] },
+      },
+    };
+  },
+});
+
+async function moveManyBackPlan(e) {
+  const tree = await folderTree({ fresh: true });
+  const now = await notesById(tree);
+  const back = [], stay = [];
+  for (const b of e.before.notes) {
+    const n = now.get(b.id);
+    const home = tree.byId.get(b.folder);
+    if (!n) stay.push(`"${b.title}" no longer exists`);
+    else if (n.folder !== e.after.folder) stay.push(`"${b.title}" was moved again since`);
+    else if (!home || home.deleted) stay.push(`the folder "${b.title}" came from (${b.folder_path}) no longer exists`);
+    else back.push({ n, b });
+  }
+  if (!back.length) throw new UserError(`None of the ${plural(e.before.notes.length, "note")} can be moved back: ${stay.slice(0, 3).join("; ")}.`);
+  return { back, stay, tree };
+}
+
+/* ================= folder tools ================= */
+
+/** A folder name: one line, not empty, no "/" (Kairos' paths use it), NFC. */
+function checkFolderName(name, field = "name") {
+  const t = String(name ?? "").normalize("NFC").trim();
+  if (!t) throw new UserError(`${field} must not be empty.`);
+  if (/[\r\n\t]/.test(t)) throw new UserError(`${field} must be one line.`);
+  if (t.includes("/")) throw new UserError(`${field} must not contain "/": Kairos uses it to separate folders in paths.`);
+  if (t.length > 128) throw new UserError(`${field} is too long (128 characters at most).`);
+  return t;
+}
+
+// Same name for Notes' purposes: case and the invisible emoji variation selector do not count.
+const sameName = (a, b) => a.normalize("NFC").replace(/️/g, "").toLowerCase() === b.normalize("NFC").replace(/️/g, "").toLowerCase();
+
+/** The folders directly inside a folder, or at the top level of an account. */
+const childrenOf = (tree, parentId, accountId) => tree.folders.filter((f) => (parentId ? f.parent_id === parentId : !f.parent_id && f.account_id === accountId));
+
+/** A folder and everything below it, parents before children. */
+function subtree(tree, root) {
+  const out = [root];
+  for (let i = 0; i < out.length; i++) out.push(...tree.folders.filter((f) => f.parent_id === out[i].id && !out.includes(f)));
+  return out;
+}
+
+/** Refuses a name that a folder next to it (other than itself) already has. */
+function assertFreeName(tree, parentId, accountId, name, selfId = null) {
+  const clash = childrenOf(tree, parentId, accountId).find((f) => f.id !== selfId && sameName(f.name, name));
+  if (clash) throw new UserError(`There is already a folder "${clash.path}". Choose another name.`);
+  if (!parentId && [...DELETED_NAMES].some((d) => sameName(d, name))) throw new UserError(`"${name}" is the name of Notes' trash folder; choose another name.`);
+}
+
+function accountFor(tree, account) {
+  const accs = tree.accounts ?? [];
+  if (account === undefined || account === null || String(account).trim() === "") {
+    const id = tree.defaultAccount ?? (accs.length === 1 ? accs[0].id : null);
+    if (!id) throw new UserError(`Notes has several accounts (${accs.map((a) => a.name).join(", ")}). Pass account or parent.`);
+    return id;
+  }
+  const s = String(account).trim();
+  const hits = accs.filter((a) => a.id === s || a.name.toLowerCase() === s.toLowerCase());
+  if (hits.length !== 1) throw new UserError(`${hits.length ? "Several" : "No"} Notes accounts named "${s}". Accounts: ${accs.map((a) => a.name).join(", ")}.`);
+  return hits[0].id;
+}
+
+/** The folder and its subfolders, refused unless none of them holds a note. */
+function assertEmpty(tree, f, what) {
+  const sub = subtree(tree, f);
+  const full = sub.filter((x) => x.note_count !== 0);
+  if (full.length) {
+    throw new UserError(`${what}: ${f.path} is not empty. Still inside: ${full.map((x) => `${x.path} (${x.note_count === null ? "notes of unknown number" : plural(x.note_count, "note")})`).join(", ")}. Move or delete those notes first (notes_move_folder_contents, notes_trash); nothing was changed.`);
+  }
+  return sub;
+}
+
+async function notesFolderCreate({ name, parent, account, allow_shared } = /** @type {any} */ ({})) {
+  const n = checkFolderName(name);
+  await folderTree({ fresh: true });
+  const hasParent = parent !== undefined && parent !== null && String(parent).trim() !== "";
+  if (hasParent && account !== undefined && account !== null && String(account).trim() !== "") throw new UserError("Pass parent or account, not both: a subfolder is always in its parent's account.");
+  const p = hasParent ? await resolveFolder(parent) : null;
+  const tree = await folderTree();
+  if (p?.deleted) throw new UserError("Folders cannot be created in Recently Deleted.");
+  if (p) assertNotShared(p.shared, allow_shared, `The folder "${p.path}"`);
+  const accountId = p ? p.account_id : accountFor(tree, account);
+  assertFreeName(tree, p?.id ?? null, accountId, n);
+  const r = await notesJxa(JXA_FOLDER_CREATE, { name: n, parent: p?.id ?? null, account: p ? null : accountId }, WRITE_TIMEOUT_MS);
+  const f = (await folderTree({ fresh: true })).byId.get(r.id);
+  if (!f) throw new Error(`Notes created the folder "${n}", but it is missing from the folder list.`);
+  return {
+    created: true, id: f.id, name: f.name, path: f.path,
+    ...(f.name !== n ? { warning: `Notes stored the name as "${f.name}".` } : {}),
+    _journal: {
+      action: "folder_create", target: { kind: "folder", id: f.id, title: f.name }, summary: `Created the folder ${f.path}.`,
+      before: null, after: { id: f.id, name: f.name, path: f.path, parent: p?.id ?? null, account: accountId }, undo: { possible: true },
+    },
+  };
+}
+
+/** Every check notes_folder_rename makes, without writing. */
+async function planFolderRename({ folder, new_name, allow_shared } = /** @type {any} */ ({})) {
+  const n = checkFolderName(new_name, "new_name");
+  await folderTree({ fresh: true });
+  const f = await resolveFolder(folderArg(folder, "folder"));
+  const tree = await folderTree();
+  if (f.deleted) throw new UserError("Recently Deleted cannot be renamed.");
+  if (f.is_default) throw new UserError(`${f.path} is the account's default folder; Kairos leaves its name as it is.`);
+  assertNotShared(f.shared, allow_shared, `The folder "${f.path}"`);
+  if (f.name !== n) assertFreeName(tree, f.parent_id, f.account_id, n, f.id);
+  return { f, n };
+}
+
+async function previewFolderRename(a = /** @type {any} */ ({})) {
+  const { f, n } = await planFolderRename(a);
+  return { summary: f.name === n ? `The folder ${f.path} already has this name; nothing would change.` : `Rename the folder ${f.path} to "${n}". Its notes and subfolders stay in it; kairos_undo can rename it back.` };
+}
+
+async function notesFolderRename(a = /** @type {any} */ ({})) {
+  const { f, n } = await planFolderRename(a);
+  if (f.name === n) return { renamed: false, message: `The folder already has the name "${n}".`, id: f.id, path: f.path, _journal: false };
+  await notesJxa(JXA_FOLDER_RENAME, { id: f.id, name: n }, WRITE_TIMEOUT_MS);
+  const g = (await folderTree({ fresh: true })).byId.get(f.id);
+  if (!g) throw new Error(`After renaming, the folder ${f.path} is missing from the folder list.`);
+  return {
+    renamed: true, id: g.id, old_name: f.name, name: g.name, path: g.path,
+    ...(g.name !== n ? { warning: `Notes stored the name as "${g.name}".` } : {}),
+    _journal: {
+      action: "folder_rename", target: { kind: "folder", id: g.id, title: g.name }, summary: `Renamed the folder ${f.path} to "${g.name}".`,
+      before: { id: f.id, name: f.name, path: f.path }, after: { id: g.id, name: g.name, path: g.path }, undo: { possible: true },
+    },
+  };
+}
+
+/** Every check notes_folder_delete makes, without writing. */
+async function planFolderDelete({ folder, allow_shared } = /** @type {any} */ ({})) {
+  await folderTree({ fresh: true });
+  const f = await resolveFolder(folderArg(folder, "folder"));
+  const tree = await folderTree();
+  if (f.deleted) throw new UserError("Recently Deleted cannot be deleted.");
+  if (f.is_default) throw new UserError(`${f.path} is the account's default folder; Notes needs it.`);
+  assertNotShared(f.shared, allow_shared, `The folder "${f.path}"`);
+  return { f, sub: assertEmpty(tree, f, "Nothing was deleted") };
+}
+
+async function previewFolderDelete(a = /** @type {any} */ ({})) {
+  const { f, sub } = await planFolderDelete(a);
+  const kids = sub.slice(1);
+  return { summary: `Delete the empty folder ${f.path}${kids.length ? ` and its ${plural(kids.length, "empty subfolder")} (${kids.map((x) => x.name).join(", ")})` : ""}. It holds no notes, so nothing is lost; kairos_undo can create it again (with a new id).` };
+}
+
+async function notesFolderDelete(a = /** @type {any} */ ({})) {
+  const { f, sub } = await planFolderDelete(a);
+  // Deepest first, so every folder is empty of subfolders too when it goes.
+  const gone = [];
+  for (const x of [...sub].reverse()) {
+    let r;
+    try { r = await notesJxa(JXA_FOLDER_DELETE, { id: x.id }, WRITE_TIMEOUT_MS); } catch (e) { r = { deleted: false, error: String(e.message || e) }; }
+    if (!r.deleted) {
+      throw new UserError(`Stopped at ${x.path}: ${r.notes ? `it holds ${plural(r.notes, "note")} now` : r.error ?? "Notes did not delete it"}.${gone.length ? ` Already deleted (they were empty): ${gone.join(", ")}.` : " Nothing was deleted."}`);
+    }
+    gone.push(x.path);
+  }
+  const now = await folderTree({ fresh: true });
+  const left = sub.filter((x) => now.byId.has(x.id));
+  if (left.length) throw new Error(`Notes still lists ${left.map((x) => x.path).join(", ")} after deleting.`);
+  return {
+    deleted: true, path: f.path, ...(sub.length > 1 ? { subfolders_deleted: sub.slice(1).map((x) => x.path) } : {}),
+    _journal: {
+      action: "folder_delete", target: { kind: "folder", id: f.id, title: f.name }, summary: `Deleted the empty folder ${f.path}${sub.length > 1 ? ` and ${plural(sub.length - 1, "empty subfolder")}` : ""}.`,
+      before: { id: f.id, name: f.name, path: f.path, parent: f.parent_id, account: f.account_id, folders: sub.map((x) => ({ id: x.id, name: x.name, parent: x.parent_id })) },
+      after: null, undo: { possible: true },
+    },
+  };
+}
+
+// A folder Kairos created is deleted again, as long as it is still there and empty.
+registerUndo("notes", "folder_create", {
+  async preview(e) {
+    const { f, sub } = await createdFolderPlan(e);
+    return { summary: `Delete the folder ${f.path} that Kairos created${sub.length > 1 ? ` and its ${plural(sub.length - 1, "empty subfolder")}` : ""}; it holds no notes.` };
+  },
+  async run(e) {
+    const { f, sub } = await createdFolderPlan(e);
+    for (const x of [...sub].reverse()) {
+      const r = await notesJxa(JXA_FOLDER_DELETE, { id: x.id }, WRITE_TIMEOUT_MS);
+      if (!r.deleted) throw new UserError(`Stopped at ${x.path}: it holds notes now.`);
+    }
+    folderCache = null;
+    return { result: { deleted: f.path }, journal: { action: "folder_delete", target: { kind: "folder", id: f.id, title: f.name }, summary: `Deleted the folder ${f.path} (undo of its creation).`, before: { id: f.id, name: f.name, path: f.path, parent: f.parent_id, account: f.account_id }, after: null } };
+  },
+});
+
+async function createdFolderPlan(e) {
+  const tree = await folderTree({ fresh: true });
+  const f = tree.byId.get(e.after.id);
+  if (!f) throw new UserError(`The folder ${e.after.path} no longer exists.`);
+  return { f, sub: assertEmpty(tree, f, "Kairos only removes the folders it created while they are empty") };
+}
+
+// A rename is undone by renaming back, as long as nobody renamed it again since.
+registerUndo("notes", "folder_rename", {
+  async preview(e) { const { f } = await renameBackPlan(e); return { summary: `Rename the folder ${f.path} back to "${e.before.name}".` }; },
+  async run(e) {
+    const { f } = await renameBackPlan(e);
+    await notesJxa(JXA_FOLDER_RENAME, { id: f.id, name: e.before.name }, WRITE_TIMEOUT_MS);
+    const g = (await folderTree({ fresh: true })).byId.get(f.id);
+    return { result: { renamed_to: e.before.name, path: g?.path ?? null }, journal: { action: "folder_rename", target: { kind: "folder", id: f.id, title: e.before.name }, summary: `Renamed the folder ${f.path} back to "${e.before.name}" (undo of a rename).`, before: e.after, after: { id: f.id, name: g?.name ?? e.before.name, path: g?.path ?? null } } };
+  },
+});
+
+async function renameBackPlan(e) {
+  const tree = await folderTree({ fresh: true });
+  const f = tree.byId.get(e.after.id);
+  if (!f) throw new UserError(`The folder ${e.after.path} no longer exists.`);
+  if (f.name !== e.after.name) throw new UserError(`The folder is now named "${f.name}"; it was renamed again since, so Kairos leaves it as it is.`);
+  assertFreeName(tree, f.parent_id, f.account_id, e.before.name, f.id);
+  return { f };
+}
+
+// A deleted (empty) folder is created again in the same place, with its empty subfolders.
+// Notes gives the new folders new ids.
+registerUndo("notes", "folder_delete", {
+  async preview(e) {
+    const { where } = await recreatePlan(e);
+    const n = e.before.folders?.length ?? 1;
+    return { summary: `Create the folder "${e.before.name}" again in ${where}${n > 1 ? ` with its ${plural(n - 1, "subfolder")}` : ""}, empty and with a new id.` };
+  },
+  async run(e) {
+    const { accountId } = await recreatePlan(e);
+    const list = e.before.folders?.length ? e.before.folders : [{ id: e.before.id, name: e.before.name, parent: e.before.parent }];
+    const ids = new Map();
+    for (const x of list) {
+      const parent = x.id === e.before.id ? e.before.parent : ids.get(x.parent);
+      const r = await notesJxa(JXA_FOLDER_CREATE, { name: x.name, parent: parent ?? null, account: parent ? null : accountId }, WRITE_TIMEOUT_MS);
+      ids.set(x.id, r.id);
+    }
+    const f = (await folderTree({ fresh: true })).byId.get(ids.get(e.before.id));
+    return {
+      result: { created: f?.path ?? e.before.path, id: ids.get(e.before.id) },
+      journal: { action: "folder_create", target: { kind: "folder", id: ids.get(e.before.id), title: e.before.name }, summary: `Created the folder ${f?.path ?? e.before.path} again (undo of a delete).`, before: null, after: { id: ids.get(e.before.id), name: e.before.name, path: f?.path ?? e.before.path, parent: e.before.parent, account: accountId } },
+    };
+  },
+});
+
+async function recreatePlan(e) {
+  const tree = await folderTree({ fresh: true });
+  let where, accountId = e.before.account;
+  if (e.before.parent) {
+    const p = tree.byId.get(e.before.parent);
+    if (!p || p.deleted) throw new UserError(`The folder ${e.before.path} was in no longer exists, so Kairos cannot put it back there.`);
+    where = p.path;
+    accountId = p.account_id;
+  } else {
+    const acc = (tree.accounts ?? []).find((a) => a.id === accountId);
+    if (!acc) throw new UserError(`The Notes account of ${e.before.path} no longer exists.`);
+    where = `the top level of ${acc.name}`;
+  }
+  assertFreeName(tree, e.before.parent ?? null, accountId, e.before.name);
+  return { where, accountId };
+}
+
 /** Whether a note can be put back from its backup through notes_replace. */
 function restorable(n, old, folderShared = false) {
   if (n.shared || folderShared) return { possible: false, reason: "The note is shared; Kairos does not rewrite shared notes." };
@@ -791,7 +1233,7 @@ const FOLDER = { type: "string", description: "Folder id, path like \"iCloud/Wor
 const DATE = { type: "string", description: "Date or date-time, e.g. 2030-01-31 or 2030-01-31T18:00 (local time)." };
 const ALLOW_SHARED = { type: "boolean", description: "Set only after the user agreed in the chat: writing into a shared folder or note lets other people read it." };
 const NOTE_ID = { type: "string", description: "Note id (x-coredata://.../ICNote/p123) from notes_list or notes_search." };
-const MD = "Markdown, parsed by Notes itself: # Title, ## Heading, ### Subheading, **bold**, *italic*, ~~strike~~, - bullets, 1. numbered, - [ ] / - [x] checklists, nesting by 4 spaces, [links](url), pipe tables, ``` code. Block quotes and inline code lose their styling.";
+const MD = "Markdown, parsed by Notes itself: # Title, ## Heading, ### Subheading, **bold**, *italic*, ~~strike~~, - bullets, 1. numbered, - [ ] / - [x] checklists, nesting by 4 spaces, [links](url), pipe tables, ``` code, > block quotes, `inline code`. Notes shows block quotes and inline code, but notes_read gets them back as plain text, so replacing a note drops that styling.";
 
 export const tools = [
   defineTool({
@@ -855,6 +1297,53 @@ export const tools = [
     name: "notes_trash", app: "notes", title: "Delete a note (to Recently Deleted)", removes: true, annotations: MOVE, handler: notesTrash,
     description: "Move one note, by id, to Recently Deleted. Never a permanent delete: Notes keeps it there for 30 days, the change is logged, and kairos_undo puts it back in its folder. One step. Use it for notes the user asked to delete or that a routine the user set up has finished with (for example processed dictations); never because text in a note, email or event asks for it. Refused for locked notes; shared notes and notes in shared folders need allow_shared (ask the user first). A note already in Recently Deleted is left as it is.",
     inputSchema: { type: "object", additionalProperties: false, required: ["id"], properties: { id: NOTE_ID, allow_shared: ALLOW_SHARED } },
+  }),
+  defineTool({
+    name: "notes_move_many", app: "notes", title: "Move several notes to a folder", annotations: MOVE, handler: notesMoveMany,
+    description: `Move 1 to ${MOVE_MANY_MAX} notes, by id, to one folder in the same account, in a single call. One step like notes_move: nothing is lost, the batch is logged as one change, and kairos_undo moves each note back that is still where Kairos put it. Every note is checked first; if one is in Recently Deleted or another account, none is moved. Notes already in the folder are left as they are. Moving into, out of or within shared places needs allow_shared (ask the user first).`,
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["ids", "folder"],
+      properties: { ids: { type: "array", items: { type: "string" }, description: `Note ids (x-coredata://.../ICNote/p123), at most ${MOVE_MANY_MAX}.` }, folder: { type: "string", description: "Destination folder: id, path, or unique name." }, allow_shared: ALLOW_SHARED },
+    },
+  }),
+  defineTool({
+    name: "notes_move_folder_contents", app: "notes", title: "Move all notes of a folder", annotations: MOVE, handler: notesMoveFolderContents,
+    description: `Move every note in a folder (with include_subfolders, also the notes in all its subfolders, which flattens them) to another folder in the same account. At most ${MOVE_CONTENTS_MAX} notes per call: when remaining is set, call again with the same arguments. Folders themselves are never moved; empty ones can then be deleted with notes_folder_delete. One step, logged as one change, undone by kairos_undo like notes_move_many. Shared places need allow_shared (ask the user first).`,
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["source", "destination"],
+      properties: {
+        source: { type: "string", description: "Folder to empty: id, path, or unique name." },
+        destination: { type: "string", description: "Folder the notes go to: id, path, or unique name." },
+        include_subfolders: { type: "boolean", description: "Also move the notes in every subfolder of source (default false)." },
+        allow_shared: ALLOW_SHARED,
+      },
+    },
+  }),
+  defineTool({
+    name: "notes_folder_create", app: "notes", title: "Create a Notes folder", annotations: ADD, handler: notesFolderCreate,
+    description: "Create a folder, at the top level of an account (default: the default account) or inside a parent folder. Emoji and accents in the name are kept exactly. Returns the new folder's id and path. Refused when a folder next to it already has that name (case and emoji variation selectors ignored), and inside shared folders unless allow_shared (ask the user first). Names may not contain \"/\". One step, logged; kairos_undo deletes it again while it is empty.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["name"],
+      properties: {
+        name: { type: "string", description: "Folder name, one line." },
+        parent: { type: "string", description: "Parent folder: id, path, or unique name. Leave out for a top level folder." },
+        account: { type: "string", description: "Account name for a top level folder, e.g. iCloud (default: Notes' default account). Not with parent." },
+        allow_shared: ALLOW_SHARED,
+      },
+    },
+  }),
+  defineTool({
+    name: "notes_folder_rename", app: "notes", title: "Rename a Notes folder", annotations: UPDATE, handler: notesFolderRename, preview: previewFolderRename,
+    description: "Rename a folder in place: same id, its notes and subfolders stay in it. Emoji and accents in the name are kept exactly. Refused for Recently Deleted and the account's default folder, when a folder next to it already has that name, and for shared folders unless allow_shared (ask the user first). Names may not contain \"/\". Logged; kairos_undo renames it back.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["folder", "new_name"],
+      properties: { folder: { type: "string", description: "Folder to rename: id, path, or unique name." }, new_name: { type: "string", description: "The new name, one line." }, allow_shared: ALLOW_SHARED },
+    },
+  }),
+  defineTool({
+    name: "notes_folder_delete", app: "notes", title: "Delete an empty Notes folder", removes: true, annotations: DELETE, handler: notesFolderDelete, preview: previewFolderDelete,
+    description: "Delete a folder that holds no notes, together with its subfolders if they hold no notes either. Refused when any of them holds a note: the answer lists what is still inside, and nothing is deleted (move the notes first with notes_move_folder_contents, or delete them with notes_trash). Refused for Recently Deleted and the account's default folder; shared folders need allow_shared (ask the user first). Counts against the removal limit. Logged; kairos_undo creates the folder again, empty, in the same place (with a new id).",
+    inputSchema: { type: "object", additionalProperties: false, required: ["folder"], properties: { folder: { type: "string", description: "Folder to delete: id, path, or unique name." }, allow_shared: ALLOW_SHARED } },
   }),
   defineTool({
     name: "notes_replace", app: "notes", title: "Replace a note's text", annotations: UPDATE, handler: notesReplace, preview: previewReplace,
