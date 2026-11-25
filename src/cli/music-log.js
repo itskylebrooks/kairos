@@ -7,7 +7,7 @@
 //   music-log.js agent install|remove|status
 //
 // The log file (~/Library/Logs/Kairos/music-log.log) holds counts and reasons, never track names.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineScript, jxa, sealScripts } from "../lib/osascript.js";
@@ -81,6 +81,10 @@ function agent(cmd) {
   if (cmd === "install") {
     mkdirSync(agentsDir(), { recursive: true });
     mkdirSync(logDir(), { recursive: true, mode: 0o700 });
+    // launchd would create its error log readable by everyone; create it private first.
+    const errLog = join(logDir(), "music-log.err.log");
+    appendFileSync(errLog, "", { mode: 0o600 });
+    chmodSync(errLog, 0o600);
     writeFileSync(plistPath(), agentPlist(), { mode: 0o644 });
     if (loaded()) { try { launchctl("bootout", `${domain()}/${AGENT_LABEL}`); } catch {} }
     launchctl("bootstrap", domain(), plistPath());

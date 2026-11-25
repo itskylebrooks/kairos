@@ -37,6 +37,7 @@ const SCAN = [
 /** A fake Kairos folder: private Node, pinned EventKit helper, install.sh with the pins. */
 function fakeRoot({ tamper = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "kairos-root-"));
+  process.on("exit", () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } });
   mkdirSync(join(root, "runtime"));
   mkdirSync(join(root, "vendor", "eventkit"), { recursive: true });
   writeFileSync(join(root, "runtime", "node-kairos"), "node");
