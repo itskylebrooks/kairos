@@ -4,6 +4,7 @@ import { afterEach, test } from "node:test";
 import { MAIL_SCRIPTS, addressOf, clean, isFromOthers, messageKey, parseKey, quoteFor, stripQuoted, tools } from "../src/apps/mail.js";
 import { UserError } from "../src/lib/errors.js";
 import { setFakeFixtures } from "../src/lib/fake.js";
+import * as mailModule from "../src/apps/mail.js";
 import { processResult } from "../src/lib/safety.js";
 
 const call = (name, args) => tools.find((t) => t.name === name).handler(args);
@@ -192,4 +193,29 @@ test("drafts: one checked recipient per entry, and the sender must be one of the
 
 test("a mail id with broken percent encoding is refused politely", () => {
   assert.throws(() => parseKey("mail:ACC1/%E0%A4%A#1"), (e) => e instanceof UserError && /not a Kairos mail id/.test(e.message));
+});
+
+test("quoted history: a very long quoted message is cut in one pass, with the same result", () => {
+  const { stripQuoted } = mailModule;
+  // Tens of thousands of quoted lines and then one more line of text: nothing may be cut.
+  const body = `${"> quoted\n".repeat(40_000)}one more line`;
+  const t0 = Date.now();
+  const kept = stripQuoted(body);
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+  assert.equal(kept.removed, 0);
+  // A reply above a trailing quote block (with empty lines inside it) still loses the block.
+  assert.equal(stripQuoted("Yes, Friday works.\n\n> Friday?\n\n> Ada\n").text, "Yes, Friday works.");
+  // Quoted lines in the middle of a message stay.
+  assert.match(stripQuoted("See:\n> the quote\nand my answer below it").text, /the quote\nand my answer/);
+});
+
+test("search: a mailbox Mail would not read is named, not silently left out", async () => {
+  setFakeFixtures(fixtures({ "mail.search": [{ output: { running: true, messages: MSGS.slice(0, 2), skipped: [{ account: "ACC2", path: "INBOX", error: "the mailbox kept changing while it was read" }] } }] }));
+  const r = await call("mail_search", {});
+  assert.deepEqual(r.skipped_mailboxes, ["Work/INBOX"]);
+  assert.match(r.note, /1 mailbox could not be read and was left out/);
+  setFakeFixtures(fixtures());
+  const whole = await call("mail_search", {});
+  assert.equal(whole.skipped_mailboxes, undefined);
+  assert.equal(whole.note, undefined);
 });

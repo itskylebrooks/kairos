@@ -10,9 +10,11 @@ import { registerUndo } from "../lib/activity.js";
 import { eventkit } from "../lib/eventkit.js";
 import { defineScript, jxa } from "../lib/osascript.js";
 import { clampInt } from "../lib/paging.js";
+import { fold } from "../lib/text.js";
 import { ADD, DELETE, READ, UPDATE, defineTool } from "../lib/tools.js";
 
-const norm = (s) => String(s ?? "").toLowerCase();
+// Case and accents ignored, like every other search in Kairos ("cafe" finds "Café", "елка" finds "Ёлка").
+const norm = fold;
 
 /* ================= calendars (Calendar scripting) ================= */
 

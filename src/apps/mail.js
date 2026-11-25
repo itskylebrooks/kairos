@@ -59,27 +59,37 @@ function run(argv) {
   const o = JSON.parse(argv[0]);
   if (!M.running()) return JSON.stringify({ running: false });
   const since = new Date(o.since);
-  const out = [];
+  const out = [], skipped = [];
+  // Each field is its own Apple Event. A message arriving between two of them shifts one list
+  // against the others, and a subject would be shown with its neighbour's id: lists of
+  // different lengths are read again, and a mailbox that never lines up is reported, not used.
+  function fields(mb) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const w = mb.messages.whose({ dateReceived: { _greaterThan: since } });
+      const ids = w.id();
+      if (!ids.length) return { ids: ids };
+      const f = { ids: ids, subj: w.subject(), from: w.sender(), date: w.dateReceived(), read: w.readStatus(), flag: w.flaggedStatus(), to: null, gone: null };
+      try { f.to = w.toRecipients.address(); } catch (e) {}
+      try { f.gone = w.deletedStatus(); } catch (e) {}
+      const lists = [f.subj, f.from, f.date, f.read, f.flag].concat(f.to ? [f.to] : [], f.gone ? [f.gone] : []);
+      if (lists.every((x) => x.length === ids.length)) return f;
+    }
+    throw new Error("the mailbox kept changing while it was read");
+  }
   for (const t of o.mailboxes) {
     const acc = accountById(t.account);
     if (!acc) continue;
     const mb = mailboxByName(acc, t.path);
     if (!mb) continue;
     try {
-      const w = mb.messages.whose({ dateReceived: { _greaterThan: since } });
-      const ids = w.id();
-      if (!ids.length) continue;
-      const subj = w.subject(), from = w.sender(), date = w.dateReceived(), read = w.readStatus(), flag = w.flaggedStatus();
-      let to = [], gone = [];
-      try { to = w.toRecipients.address(); } catch (e) {}
-      try { gone = w.deletedStatus(); } catch (e) {}
-      for (let i = 0; i < ids.length; i++) {
-        if (gone[i]) continue; // marked deleted after a move, not yet cleaned up by the server
-        out.push({ account: t.account, path: t.path, id: ids[i], subject: subj[i], from: from[i], date: date[i] ? date[i].toISOString() : null, read: read[i], flagged: flag[i], to: to[i] || [] });
+      const f = fields(mb);
+      for (let i = 0; i < f.ids.length; i++) {
+        if (f.gone && f.gone[i]) continue; // marked deleted after a move, not yet cleaned up by the server
+        out.push({ account: t.account, path: t.path, id: f.ids[i], subject: f.subj[i], from: f.from[i], date: f.date[i] ? f.date[i].toISOString() : null, read: f.read[i], flagged: f.flag[i], to: (f.to && f.to[i]) || [] });
       }
-    } catch (e) {}
+    } catch (e) { skipped.push({ account: t.account, path: t.path, error: String(e.message || e).slice(0, 120) }); }
   }
-  return JSON.stringify({ running: true, messages: out });
+  return JSON.stringify({ running: true, messages: out, skipped: skipped });
 }`);
 
 export const JXA_READ = defineScript("mail.read", `${PRELUDE}
@@ -126,6 +136,7 @@ function archiveOf(acc) {
 // A message moved on an IMAP account leaves a copy marked deleted until the server cleans up:
 // such copies are never matched.
 function locate(mb, mid) {
+  if (!mid) return null; // no Message-ID header: comparing against nothing could match another message
   for (let k = 0; k < 20; k++) {
     const ids = mb.messages.messageId(), gone = mb.messages.deletedStatus();
     for (let i = 0; i < ids.length; i++) if (ids[i] === mid && !gone[i]) return mb.messages.id()[i];
@@ -304,9 +315,14 @@ export function stripQuoted(body) {
   const lines = clean(body).split("\n");
   const header = /^(On .{5,200} wrote:|Am .{5,200} schrieb .{1,200}:|.{0,200}(пишет|писал|писала)\s*:|-{2,}\s*(Original Message|Ursprüngliche Nachricht|Исходное сообщение)\s*-{2,}|(From|Von|От):\s.+)$/i;
   let cut = lines.length;
+  // quotedToEnd[i]: from line i on there is nothing but quoted and empty lines. One pass from
+  // the end; checking the rest of the message again for every quoted line took seconds on a
+  // message of tens of thousands of quoted lines.
+  const quotedToEnd = new Array(lines.length + 1).fill(true);
+  for (let i = lines.length - 1; i >= 0; i--) { const t = lines[i].trim(); quotedToEnd[i] = quotedToEnd[i + 1] && (!t || t.startsWith(">")); }
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].trim();
-    if (header.test(l) || (l.startsWith(">") && lines.slice(i).every((x) => !x.trim() || x.trim().startsWith(">")))) { cut = i; break; }
+    if (header.test(l) || (l.startsWith(">") && quotedToEnd[i])) { cut = i; break; }
     if (lines[i] === "-- ") { cut = i; break; } // signature separator
   }
   const kept = lines.slice(0, cut).join("\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -388,6 +404,8 @@ async function mailSearch({ query, from, to, subject, mailbox, account, since, u
     total: hits.length, returned: items.length, ...(hits.length > l ? { has_more: true } : {}),
     messages: items,
     searched: "subject, sender and recipients (not message bodies)",
+    // A mailbox Mail would not read is named, so an incomplete search does not look complete.
+    ...(r.skipped?.length ? { skipped_mailboxes: r.skipped.map((s) => `${accName.get(s.account) ?? "?"}/${s.path}`), note: `${r.skipped.length} mailbox${r.skipped.length > 1 ? "es" : ""} could not be read and ${r.skipped.length > 1 ? "were" : "was"} left out of this search (see skipped_mailboxes).` } : {}),
   };
 }
 
@@ -544,7 +562,8 @@ async function doMove(action, args) {
       summary: `Moved ${moved.length} message${moved.length > 1 ? "s" : ""} ${ACTION_WORDS[action]} (${where}): ${moved.map((x) => `"${x.meta.subject ?? "(no subject)"}"`).join(", ")}.`,
       before: moved.map((x) => ({ account: x.k.account, mailbox: x.k.path, message_id: x.meta.message_id, subject: x.meta.subject })),
       after: moved.map((x) => ({ account: x.k.account, mailbox: x.dest, message_id: x.meta.message_id })),
-      undo: { possible: true },
+      // A moved message is found again by its Message-ID header; without one it cannot be moved back safely.
+      undo: moved.every((x) => x.meta.message_id) ? { possible: true } : { possible: false, reason: "A message without a Message-ID header cannot be found again after the move. Move it back in Mail." },
     },
   };
 }
@@ -576,7 +595,7 @@ async function mailMark({ ids, read } = /** @type {any} */ ({})) {
       summary: `Marked ${done.length} message${done.length > 1 ? "s" : ""} as ${read ? "read" : "unread"}: ${done.map((x) => `"${x.meta.subject ?? "(no subject)"}"`).join(", ")}.`,
       before: done.map((x) => ({ account: x.k.account, mailbox: x.k.path, message_id: x.meta.message_id, subject: x.meta.subject, read: !read })),
       after: done.map((x) => ({ account: x.k.account, mailbox: x.k.path, message_id: x.meta.message_id, read })),
-      undo: { possible: done.length > 0 },
+      undo: done.length > 0 && done.every((x) => x.meta.message_id) ? { possible: true } : { possible: false, reason: "A message without a Message-ID header cannot be found again. Change it in Mail." },
     },
   };
 }

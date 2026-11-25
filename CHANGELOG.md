@@ -12,6 +12,11 @@
 - **Paging: no notes skipped when a list is cut to fit one result.** A default `notes_list` can exceed the result size (43 of 50 notes fit on a large library), and its `limit: 50` then suggested continuing at offset 50, which skipped the notes left out. A cut list now reports the `offset` it starts at and, as `limit`, the number of items it holds, so continuing by offset and continuing by cursor give the same notes.
 - **Text from other people is cleaned in more places.** Previews, error messages and activity log summaries quote titles and subjects; they now have invisible characters removed, and `kairos_activity` marks a change `from_others` when it touched an item holding other people's text. Names of calendars, folders, lists and mailboxes (which a subscribed calendar or a shared folder gets from someone else) are cleaned too. More invisible characters are removed: the variation selector supplement, blank filler letters and deprecated format characters.
 - **Calendar: marking no longer fails open.** When the calendar list cannot be read, every event is marked `from_others` and the result says why, instead of none being marked. A calendar subscribed minutes ago is recognised at once.
+- Mail: reading a message with tens of thousands of quoted lines no longer stalls Kairos for seconds.
+- Mail and Notes: lists read field by field are checked to line up, so a message or note arriving in that moment can no longer put a subject or title next to another item's id.
+- `mail_search` names mailboxes Mail would not read (`skipped_mailboxes`) instead of leaving them out silently.
+- Mail: a message without a Message-ID header can still be moved or marked, but the change is logged as not undoable, because such a message cannot be found again safely.
+- `calendar_read` and `reminders_read`: search ignores accents like every other search ("cafe" finds "Café", "елка" finds "Ёлка").
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**

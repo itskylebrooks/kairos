@@ -195,3 +195,12 @@ test("read: when the calendar list cannot be read, every event is marked from_ot
   assert.deepEqual(ok.events.filter((e) => e.from_others).map((e) => e.title), ["Holiday"]);
   assert.equal(ok.note, undefined);
 });
+
+test("read: search ignores case and accents, also in Cyrillic", async () => {
+  const extra = { id: "CAL1:EV9", title: "Ёлка в парке", calendar: "Kairos Test", startDate: "2030-01-15 6:00:00 PM", endDate: "2030-01-15 7:00:00 PM", isAllDay: false, recurrenceRules: [] };
+  setFakeFixtures(fixtures({ eventkit: [{ prefix: ["calendar", "list"], output: [...Object.values(EV), extra] }] }));
+  const titles = async (search) => (await call("calendar_read", { since: "2030-01-15", until: "2030-01-18", search })).events.map((e) => e.title);
+  assert.deepEqual(await titles("cafe example"), ["Lunch with Ada"]);
+  assert.deepEqual(await titles("елка"), ["Ёлка в парке"]);
+  assert.deepEqual(await titles("LUNCH"), ["Lunch with Ada"]);
+});

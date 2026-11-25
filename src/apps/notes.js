@@ -75,8 +75,16 @@ function run(argv) {
   for (const fid of want) { try { for (const nid of N.folders.byId(fid).notes.id()) folderOf[nid] = fid; } catch (e) {} }
   const wanted = new Set(o.folders);
   const all = N.notes;
-  const ids = all.id(), names = all.name(), cd = all.creationDate(), md = all.modificationDate(), pw = all.passwordProtected(), sh = all.shared();
-  const pt = o.text === "none" ? null : all.plaintext();
+  // Each property is its own Apple Event. A note created or deleted between two of them shifts
+  // one list against the others (a title next to another note's id and text): lists of
+  // different lengths are read again.
+  let ids, names, cd, md, pw, sh, pt, aligned = false;
+  for (let attempt = 0; attempt < 3 && !aligned; attempt++) {
+    ids = all.id(); names = all.name(); cd = all.creationDate(); md = all.modificationDate(); pw = all.passwordProtected(); sh = all.shared();
+    pt = o.text === "none" ? null : all.plaintext();
+    aligned = [names, cd, md, pw, sh].concat(pt ? [pt] : []).every((x) => x.length === ids.length);
+  }
+  if (!aligned) throw new Error("Notes kept changing while its notes were read. Try again in a moment.");
   const iso = (d) => (d ? d.toISOString() : null);
   const out = [];
   for (let i = 0; i < ids.length; i++) {

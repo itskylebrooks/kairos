@@ -123,3 +123,8 @@ test("previews describe update, complete and delete without writing", async () =
   assert.match((await preview("reminders_delete", { id: "R4" })).summary, /^Delete "Someday idea" \(list "Kairos Test"\)\.$/);
   assert.ok(fx.calls.eventkit.every((a) => a[1] === "list"), "previews only read");
 });
+
+test("read: search ignores case and accents", async () => {
+  setFakeFixtures(fixtures([{ prefix: ["reminders", "list"], output: [{ id: "R9", title: "Café René anrufen", list: "Kairos Test", isCompleted: false, priority: 0 }, R.undated] }]));
+  assert.deepEqual((await call("reminders_read", { search: "cafe rene" })).reminders.map((r) => r.title), ["Café René anrufen"]);
+});

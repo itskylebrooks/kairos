@@ -7,9 +7,11 @@ import { UserError } from "../lib/errors.js";
 import { registerUndo } from "../lib/activity.js";
 import { eventkit } from "../lib/eventkit.js";
 import { clampInt } from "../lib/paging.js";
+import { fold } from "../lib/text.js";
 import { ADD, DELETE, READ, UPDATE, defineTool } from "../lib/tools.js";
 
-const norm = (s) => String(s ?? "").toLowerCase();
+// Case and accents ignored, like every other search in Kairos.
+const norm = fold;
 const PRIORITY_OUT = { 0: "none", 1: "high", 5: "medium", 9: "low" };
 const PRIORITY_IN = { none: 0, high: 1, medium: 5, low: 9 };
 

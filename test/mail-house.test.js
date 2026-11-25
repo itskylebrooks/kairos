@@ -132,3 +132,20 @@ test("mail housekeeping tools exist only when Mail may write", async () => {
   assert.ok(!(await names("")).some((n) => /mail_(trash|archive|mark)/.test(n)));
   for (const n of ["mail_trash", "mail_archive", "mail_mark"]) assert.ok((await names("mail")).includes(n), n);
 });
+
+test("a message without a Message-ID header is moved, but the change is logged as not undoable", async () => {
+  // Moved messages are found again by Message-ID; without one, undo could pick another message.
+  const noId = meta(1, { message_id: null });
+  const fx = house([
+    { match: { mode: "plan" }, output: { running: true, items: [{ meta: noId, dest: "Trash" }] } },
+    { match: { mode: "do" }, output: { running: true, items: [{ meta: noId, dest: "Trash", new_id: null }] } },
+  ]);
+  setFakeFixtures(fx);
+  const call = server();
+  const r = await call("mail_trash", { ids: [id(1)] });
+  assert.equal(r.moved, 1, r.error);
+  assert.equal(r.messages[0].id, null);
+  const log = await call("kairos_activity", {});
+  assert.equal(log.changes[0].can_undo, false);
+  assert.match(log.changes[0].why_not, /without a Message-ID header/);
+});
