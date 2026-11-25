@@ -424,7 +424,8 @@ async function mailRead({ id, max_chars, offset, include_quoted = false } = /** 
   const max = clampInt(max_chars, 200, 50000, 8000);
   const off = clampInt(offset, 0, 1e9, 0);
   const part = text.slice(off, off + max);
-  const fromOthers = isFromOthers(mine, m.from, k.path);
+  // The user's own mail is unmarked, but a quoted earlier message in it is someone else's text.
+  const fromOthers = isFromOthers(mine, m.from, k.path) || (include_quoted && stripQuoted(full).removed > 0);
   const accs = await accounts();
   return {
     id,

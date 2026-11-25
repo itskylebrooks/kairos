@@ -32,8 +32,15 @@ export function parseEkDate(v) {
     if (ap === "PM" && h < 12) h += 12;
     if (ap === "AM" && h === 12) h = 0;
     if (h > 23 || +m[5] > 59 || +(m[6] || 0) > 59) return null;
-    return valid(new Date(+m[1], +m[2] - 1, +m[3], h, +m[5], +(m[6] || 0)), +m[1], +m[2], +m[3], false);
+    const d = new Date(+m[1], +m[2] - 1, +m[3], h, +m[5], +(m[6] || 0));
+    // A local time that does not exist (02:30 on the night the clocks go forward) would
+    // silently become 03:30: refuse it like any other date that does not exist.
+    if (d.getHours() !== h || d.getMinutes() !== +m[5]) return null;
+    return valid(d, +m[1], +m[2], +m[3], false);
   }
+  // Otherwise only ISO with a zone ("...Z" or "...+01:00"): Date.parse alone would also read
+  // loose forms like "March 3" in ways nobody asked for.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(s)) return null;
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : { date: new Date(t), dateOnly: false };
 }

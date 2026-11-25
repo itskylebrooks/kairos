@@ -496,6 +496,8 @@ const squash = (s) => String(s ?? "").replace(/[*_~`]/g, "").replace(/\s+/g, " "
 /* ================= backups (notes_replace) ================= */
 
 const KEEP_BACKUPS = 100;
+/** Backups hold full note text: none is kept longer than the activity log that points to it. */
+const KEEP_BACKUP_DAYS = 90;
 
 function writeBackup(n, md) {
   const dir = join(dataDir(), "backups", "notes");
@@ -503,8 +505,11 @@ function writeBackup(n, md) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const file = join(dir, `${stamp}-${createHash("sha256").update(n.id).digest("hex").slice(0, 10)}.json`);
   writeFileSync(file, JSON.stringify({ id: n.id, title: n.name, folder: n.folder, modified: n.modified, saved: new Date().toISOString(), markdown: md.markdown, checklists: md.checklists, html: n.body }, null, 1), { mode: 0o600 });
+  // File names start with the time they were written (ISO, with "-" for ":" and "."), so they sort by age.
   const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-  for (const old of files.slice(0, Math.max(0, files.length - KEEP_BACKUPS))) rmSync(join(dir, old), { force: true });
+  const cutoff = new Date(Date.now() - KEEP_BACKUP_DAYS * 86400e3).toISOString().replace(/[:.]/g, "-");
+  const tooMany = new Set(files.slice(0, Math.max(0, files.length - KEEP_BACKUPS)));
+  for (const old of files) if (tooMany.has(old) || old.slice(0, cutoff.length) < cutoff) rmSync(join(dir, old), { force: true });
   return file;
 }
 
@@ -730,7 +735,7 @@ async function notesMove({ id, folder, allow_shared } = /** @type {any} */ ({}))
   if (from?.deleted) throw new UserError("This note is in Recently Deleted. Restore it in Notes first.");
   if (to.deleted) throw new UserError("Kairos does not move notes to Recently Deleted.");
   if (from && from.id === to.id) return { moved: false, message: `The note is already in ${to.path}.`, ...summary(n, byId), _journal: false };
-  if (from && from.account !== to.account) throw new UserError(`The note is in the account "${from.account}" and the folder in "${to.account}". Kairos only moves notes within one account.`);
+  if (from && from.account_id !== to.account_id) throw new UserError(`The note is in the account "${from.account}" and the folder in "${to.account}". Kairos only moves notes within one account.`);
   // Moving out of or into a shared folder changes what other people see.
   assertNotShared(!!(n.shared || from?.shared || to.shared), allow_shared, `Moving the note "${n.name}" from ${from?.path ?? "its folder"} to ${to.path}`);
   await settleNote(n.id);

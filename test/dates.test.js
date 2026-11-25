@@ -53,3 +53,13 @@ test("rejects times that would roll over into another hour or day", () => {
   assert.equal(parseEkDate("2030-10-02 10:00:61"), null);
   assert.equal(localStamp(parseEkDate("2030-10-02 23:59:59").date), "2030-10-02 23:59");
 });
+
+test("times that do not exist and loose date forms are refused", () => {
+  // 02:30 on the night the clocks go forward exists only where there is no clock change.
+  const exists = new Date(2030, 2, 31, 2, 30).getHours() === 2;
+  assert.equal(parseEkDate("2030-03-31 02:30") === null, !exists);
+  assert.equal(parseEkDate("2030-03-31 12:30").date.getHours(), 12);
+  for (const loose of ["March 3, 2030", "3 March", "2030/03/03", "tomorrow", "2030-03-03T10:00:00 GMT"]) assert.equal(parseEkDate(loose), null, loose);
+  assert.equal(parseEkDate("2030-01-15T09:00:00.000Z").date.toISOString(), "2030-01-15T09:00:00.000Z");
+  assert.equal(parseEkDate("2030-01-15T10:00:00+01:00").date.toISOString(), "2030-01-15T09:00:00.000Z");
+});

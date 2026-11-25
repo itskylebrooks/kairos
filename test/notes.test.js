@@ -372,3 +372,20 @@ test("replace: refused when checklist ticks cannot be read, before anything is e
   await rejectsUser(preview({ id: N(10), markdown: "x", expected_modified: T(5) }), /checklist ticks could not be read/);
   assert.ok(!fx.calls.osascript.some((c) => /clear|set_body/.test(c.name)));
 });
+
+test("backups older than 90 days are removed when a new one is written", async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const dir = join(dataDir, "backups", "notes");
+  mkdirSync(dir, { recursive: true });
+  const stamp = (daysAgo) => new Date(Date.now() - daysAgo * 86400e3).toISOString().replace(/[:.]/g, "-");
+  writeFileSync(join(dir, `${stamp(120)}-aaaaaaaaaa.json`), "{}");
+  writeFileSync(join(dir, `${stamp(30)}-bbbbbbbbbb.json`), "{}");
+  setFakeFixtures(fixtures({
+    osascript: { "notes.get": [{ match: { id: N(10) }, once: true, output: note() }, { match: { id: N(10) }, output: note({ modified: T(6), text: "Ada's café list\nBuy oat milk\ncoffee\ntea\nmore" }) }] },
+    shortcuts: { "Kairos: Append to Note": [{ output: "matches: 1" }] },
+  }));
+  await call("notes_append", { id: N(10), markdown: "more" });
+  const left = readdirSync(dir);
+  assert.ok(!left.some((f) => f.endsWith("aaaaaaaaaa.json")), "the 120 day old backup is gone");
+  assert.ok(left.some((f) => f.endsWith("bbbbbbbbbb.json")), "the 30 day old one stays");
+});

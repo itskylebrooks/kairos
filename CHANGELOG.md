@@ -20,6 +20,10 @@
 - **Installer: the private Node is pinned.** One Node.js version with its checksum written in `install.sh`, as for the EventKit helper. Before, the newest 24.x and its checksum file came from the same server in the same run, which only caught a broken download.
 - README and SECURITY.md now say plainly that a program already running as you can borrow the permissions granted to Kairos, and what to do about it.
 - Smaller hardening: lists in arguments are checked entry by entry; text too large for one script call is refused with a clear message; only real permission failures are reported as such; too much output is no longer reported as a timeout; short blocking commands have a timeout; a stray internal error no longer ends the server; the health check's removal count includes deleted folders.
+- Note backups hold full note text and are now removed after 90 days (before: only the newest 100 were kept, however old).
+- `notes_move` compares accounts by id, like the bulk moves, not by name.
+- `mail_read` marks the user's own sent mail `from_others` when it is returned with someone else's quoted text (`include_quoted`).
+- Dates: a local time that does not exist (02:30 on the night the clocks go forward) is refused instead of silently becoming 03:30, and loose forms like "March 3" are no longer guessed at.
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**
