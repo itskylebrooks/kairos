@@ -11,7 +11,7 @@ import { sealScripts } from "./lib/osascript.js";
 import { record, recentRemovals } from "./lib/activity.js";
 import { MAX_REMOVALS_PER_HOUR } from "./lib/config.js";
 import { fitResult } from "./lib/paging.js";
-import { DEFAULT_RESULT_CHARS, PREVIEW_NOTE, issueToken, limitResult, markUntrusted, redeemToken } from "./lib/safety.js";
+import { DEFAULT_RESULT_CHARS, PREVIEW_NOTE, cleanText, issueToken, limitResult, markUntrusted, redeemToken } from "./lib/safety.js";
 import { describeTool, selectTools, validateArgs } from "./lib/tools.js";
 
 export const NAME = "kairos";
@@ -50,6 +50,9 @@ const ERR = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, inv
 const log = (...a) => console.error(`[${NAME}]`, ...a);
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Whether a result holds an item marked from_others, at any depth. */
+const touchesOthers = (v) => (Array.isArray(v) ? v.some(touchesOthers) : isPlainObject(v) ? v.from_others === true || Object.values(v).some(touchesOthers) : false);
 
 /**
  * @param {{ tools?: readonly import("./lib/tools.js").Tool[], config?: import("./lib/config.js").Config, maxRemovals?: number }} [opts]  maxRemovals: for tests only
@@ -134,7 +137,8 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
         if (confirmation === undefined) {
           checkRemovals(tool, rest); // no preview for a removal the limit would refuse anyway
           const { summary, ...details } = await tool.preview(rest, ctx);
-          data = { changed: false, preview: summary, ...details, confirmation: issueToken(name, rest), expires_in_minutes: 10, note: PREVIEW_NOTE };
+          // The summary is Kairos' own sentence, but it quotes titles and subjects, which can be other people's text.
+          data = { changed: false, preview: cleanText(summary), ...details, confirmation: issueToken(name, rest), expires_in_minutes: 10, note: PREVIEW_NOTE };
           previewed = true;
         } else {
           data = await change(tool, name, rest, () => redeemToken(name, rest, confirmation));
@@ -163,7 +167,8 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
       return ok(id, { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured });
     } catch (e) {
       if (!(e instanceof UserError)) log(`${name} failed:`, e);
-      return ok(id, { isError: true, content: [{ type: "text", text: String((e && e.message) || e) }] });
+      // Error messages quote titles, subjects and folder names too.
+      return ok(id, { isError: true, content: [{ type: "text", text: cleanText(String((e && e.message) || e)) }] });
     }
   }
 
@@ -176,7 +181,10 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
     if (_journal === false) return rest; // the tool changed nothing (a move to where the item already is)
     const j = _journal ?? { action: "change", target: { kind: tool.app, id: null }, summary: tool.title, undo: { possible: false, reason: "This change was not described for the log." } };
     try {
-      const entry = record({ tool: name, app: j.app ?? tool.app, ...j });
+      // Summaries quote titles and subjects: cleaned here, and the entry remembers when the
+      // change touched something holding other people's text, so kairos_activity can mark it.
+      const others = touchesOthers(rest) ? { from_others: true } : {};
+      const entry = record({ tool: name, app: j.app ?? tool.app, ...j, summary: cleanText(j.summary), ...others });
       return { ...rest, activity_id: entry.id };
     } catch (e) {
       log("activity log:", e);

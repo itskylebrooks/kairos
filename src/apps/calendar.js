@@ -39,7 +39,9 @@ let calCache = null, calAt = 0;
 /** @returns {Promise<{ id?: string, name: string, writable: boolean }[]>} */
 async function calendars({ fresh = false } = /** @type {any} */ ({})) {
   if (!fresh && calCache && Date.now() - calAt < 5 * 60e3) return calCache;
-  const r = await jxa(JXA_CALENDARS, {}, { app: "Calendar", timeoutMs: 60000 });
+  let r;
+  // A list that can no longer be read is not trusted from memory either.
+  try { r = await jxa(JXA_CALENDARS, {}, { app: "Calendar", timeoutMs: 60000 }); } catch (e) { calCache = null; throw e; }
   calCache = r.names.map((name, i) => ({ name, writable: !!r.writable[i], ...(r.ids[i] ? { id: r.ids[i] } : {}) }));
   calAt = Date.now();
   return calCache;
@@ -48,6 +50,24 @@ async function calendars({ fresh = false } = /** @type {any} */ ({})) {
 /** Read only calendar names (subscriptions, holidays), or null when unknown. */
 async function readOnlyNames() {
   try { return new Set((await calendars()).filter((c) => !c.writable).map((c) => c.name)); } catch { return null; }
+}
+
+const MARKS_UNKNOWN = "Kairos could not read the calendar list (Calendar did not answer, or macOS does not allow Kairos to control it), so it cannot tell your own calendars from subscribed ones. Every event is marked from_others to be safe.";
+
+/**
+ * Which calendars hold other people's text, for marking events that were read. When the list
+ * cannot be read, every event counts: marking must not fail open. An event in a calendar the
+ * cached list does not know (subscribed minutes ago) reads the list again once.
+ * @returns {Promise<{ readOnly: { has: (name: string) => boolean }, unknown: boolean }>}
+ */
+async function marksFor(raw = []) {
+  try {
+    let all = await calendars();
+    if (raw.some((e) => e.calendar && !all.some((c) => c.name === e.calendar))) all = await calendars({ fresh: true });
+    return { readOnly: new Set(all.filter((c) => !c.writable).map((c) => c.name)), unknown: false };
+  } catch {
+    return { readOnly: { has: () => true }, unknown: true };
+  }
 }
 
 /** A calendar name the helper can target: it must exist once, and be writable. */
@@ -118,11 +138,11 @@ async function calendarCalendars() {
 }
 
 async function calendarRead({ date, since, until, calendar, search, id, limit } = /** @type {any} */ ({})) {
-  const readOnly = await readOnlyNames();
   if (id) {
     const { raw } = await findEvent(id);
+    const { readOnly, unknown } = await marksFor([raw]);
     const ev = strip(mapEvent(raw, readOnly));
-    return { count: 1, events: [ev] };
+    return { count: 1, events: [ev], ...(unknown ? { note: MARKS_UNKNOWN } : {}) };
   }
   const today = startOfDay(new Date());
   let from, to;
@@ -134,6 +154,7 @@ async function calendarRead({ date, since, until, calendar, search, id, limit } 
   }
   if (to <= from) throw new UserError("until must be after since.");
   const raw = await listEvents(from, to, calendar);
+  const { readOnly, unknown } = await marksFor(raw);
   const needle = norm(search);
   let events = raw.map((e) => mapEvent(e, readOnly)).filter((e) => {
     if (!e._s) return false;
@@ -150,6 +171,7 @@ async function calendarRead({ date, since, until, calendar, search, id, limit } 
     count: events.length,
     ...(events.length > l ? { truncated: true } : {}),
     events: out,
+    ...(unknown ? { note: MARKS_UNKNOWN } : {}),
   };
 }
 

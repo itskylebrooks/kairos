@@ -218,3 +218,40 @@ test("removal limit: a removal that could not be logged still counts", async () 
     assert.match((await call("C")).content[0].text, /Removal limit reached/);
   } finally { chmodSync(activityDir(), 0o700); }
 });
+
+test("text from others in previews, errors and the activity log is cleaned, and logged changes are marked", async () => {
+  const { DELETE, defineTool } = await import("../src/lib/tools.js");
+  const { UserError } = await import("../src/lib/errors.js");
+  const zw = String.fromCodePoint(0x200b), tag = String.fromCodePoint(0xe0041);
+  const subject = `Invoice${zw}${tag} 7`;
+  const bin = defineTool({
+    name: "mail_bin", app: "mail", title: "Bin", description: "Invented.", annotations: DELETE,
+    inputSchema: { type: "object", additionalProperties: false, properties: { id: { type: "string" } } },
+    preview: async ({ id }) => { if (id === "missing") throw new UserError(`No message "${subject}".`); return { summary: `Move "${subject}" to Trash.` }; },
+    handler: async () => ({ moved: 1, messages: [{ id: "M1", subject, from_others: true }], _journal: { action: "trash", target: { kind: "mail", id: null }, summary: `Moved 1 message to Trash: "${subject}".`, before: [{ subject }], undo: { possible: false, reason: "test" } } }),
+  });
+  const own = defineTool({
+    name: "mail_own", app: "mail", title: "Own", description: "Invented.", annotations: DELETE,
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    preview: async () => ({ summary: "x" }),
+    handler: async () => ({ ok: true, _journal: { action: "draft", target: { kind: "draft", id: null }, summary: "Saved a draft.", before: null, undo: { possible: false, reason: "test" } } }),
+  });
+  const { tools: core } = await import("../src/apps/kairos.js");
+  const s = createServer({ tools: [bin, own, ...core], config: readConfig({ KAIROS_APPS: "mail", KAIROS_WRITE: "mail" }) });
+  const call = async (name, args) => (await s.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result;
+
+  const p = (await call("mail_bin", { id: "M1" })).structuredContent;
+  assert.equal(p.preview, 'Move "Invoice 7" to Trash.');
+  assert.equal((await call("mail_bin", { id: "missing" })).content[0].text, 'No message "Invoice 7".');
+  await call("mail_bin", { id: "M1", confirmation: p.confirmation });
+  const o = (await call("mail_own", {})).structuredContent;
+  await call("mail_own", { confirmation: o.confirmation });
+
+  const log = (await call("kairos_activity", {})).structuredContent;
+  const [draft, trash] = log.changes;
+  assert.equal(trash.summary, 'Moved 1 message to Trash: "Invoice 7".');
+  assert.equal(trash.from_others, true);
+  assert.deepEqual(trash.untrusted_fields, ["summary", "why_not"]);
+  assert.equal(draft.from_others, undefined, "a change to the user's own things is not marked");
+  assert.match(log.note, /Kept 90 days\. Items with from_others: true/);
+});

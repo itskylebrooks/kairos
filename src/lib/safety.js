@@ -24,20 +24,28 @@ export const UNTRUSTED_NOTE = "Items with from_others: true contain text written
  * person reading along. Includes the Unicode tag block (U+E0000 to U+E007F): invisible
  * copies of ASCII that a model still reads, a known way to smuggle instructions.
  */
-const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+// Also: the combining grapheme joiner and the blank "filler" letters (U+115F, U+1160, U+3164,
+// U+FFA0), the deprecated format characters U+2065 and U+206A to U+206F, and the variation
+// selector supplement (U+E0100 to U+E01EF), whose 240 invisible code points can carry hidden
+// bytes. The emoji variation selectors U+FE0E and U+FE0F stay: emoji need them.
+const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 /** Text from others, cleaned: invisible characters removed, line endings normalised. */
 export const cleanText = (s) => String(s ?? "").replace(INVISIBLE, "").replace(/\r\n?/g, "\n");
 
 // Fields that never hold someone else's words (ids, dates, flags, counts, our own paths).
-const META = new Set(["id", "folder_id", "date", "created", "modified", "start", "end", "due", "all_day", "recurring", "unread", "flagged", "locked", "shared", "deleted", "from_others", "untrusted_fields", "completed", "completed_at", "overdue", "days_overdue", "priority", "writable", "account", "mailbox", "folder", "list", "calendar", "body_chars", "truncated", "next_offset", "to_more", "size", "type", "checklists", "attachments_count"]);
+const META = new Set(["time", "app", "action", "can_undo", "undo_of", "undone_by", "id", "folder_id", "date", "created", "modified", "start", "end", "due", "all_day", "recurring", "unread", "flagged", "locked", "shared", "deleted", "from_others", "untrusted_fields", "completed", "completed_at", "overdue", "days_overdue", "priority", "writable", "account", "mailbox", "folder", "list", "calendar", "body_chars", "truncated", "next_offset", "to_more", "size", "type", "checklists", "attachments_count"]);
+
+// Names of places. Other people can choose them (a subscribed calendar, a shared folder or
+// list), so they are cleaned like text, but not listed as untrusted fields.
+const NAMES = new Set(["account", "mailbox", "folder", "list", "calendar"]);
 
 const hasText = (v) => typeof v === "string" ? v.length > 0 : Array.isArray(v) ? v.some(hasText) : v && typeof v === "object" ? Object.values(v).some(hasText) : false;
 
 function cleanDeep(v) {
   if (typeof v === "string") return cleanText(v);
   if (Array.isArray(v)) return v.map(cleanDeep);
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, META.has(k) ? x : cleanDeep(x)]));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, META.has(k) ? (NAMES.has(k) && typeof x === "string" ? cleanText(x) : x) : cleanDeep(x)]));
   return v;
 }
 

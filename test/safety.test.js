@@ -102,3 +102,20 @@ test("the warning about text from others is added to a tool's own note, not writ
   const r = markUntrusted({ note: "Nothing has changed yet.", item: { from_others: true, title: "x" } });
   assert.match(r.note, /^Nothing has changed yet\. Items with from_others/);
 });
+
+test("more invisible characters are removed; emoji keep their variation selector", () => {
+  const cp = (...n) => String.fromCodePoint(...n);
+  // variation selector supplement (can carry hidden bytes), fillers, deprecated format characters, grapheme joiner
+  const hidden = [0xe0100, 0xe0155, 0xe01ef, 0x115f, 0x1160, 0x3164, 0xffa0, 0x2065, 0x206a, 0x206f, 0x034f].map((n) => cp(n)).join("");
+  assert.equal(cleanText(`Pay${hidden} now`), "Pay now");
+  const heart = cp(0x2764, 0xfe0f), books = cp(0x1f4da, 0xfe0f);
+  assert.equal(cleanText(`${heart} ${books} Ёлка café`), `${heart} ${books} Ёлка café`);
+});
+
+test("names of places are cleaned in items from others, but not listed as untrusted fields", () => {
+  const zw = String.fromCodePoint(0x200b);
+  const r = markUntrusted({ events: [{ id: "E1", title: "Bin day", calendar: `Tra${zw}sh pickup`, folder: `Shared${zw} plans`, from_others: true }] });
+  assert.equal(r.events[0].calendar, "Trash pickup");
+  assert.equal(r.events[0].folder, "Shared plans");
+  assert.deepEqual(r.events[0].untrusted_fields, ["title"]);
+});

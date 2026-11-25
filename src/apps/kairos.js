@@ -45,6 +45,8 @@ async function kairosActivity({ since, until, app, limit } = /** @type {any} */ 
       ...(e.undone_by ? { undone_by: e.undone_by } : {}),
       can_undo: undoable(e),
       ...(undoable(e) ? {} : { why_not: whyNot(e) }),
+      // The change touched an item holding other people's text, and the summary quotes its title or subject.
+      ...(e.from_others ? { from_others: true } : {}),
     })),
     note: "Only changes made through Kairos are listed, never edits made directly in the apps. Kept 90 days.",
   };
