@@ -15,6 +15,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { join } from "node:path";
 import { addDays, isoLocal, localDay, startOfDay } from "./dates.js";
 import { agentsDir, dataDir } from "./paths.js";
+import { importedHistory, readImport } from "./playimport.js";
 import { fold } from "./text.js";
 
 export const VERSION = 1;
@@ -157,11 +158,16 @@ export function coverage(times, since, until) {
   return { logged_from: isoLocal(new Date(times[0])), logged_to: isoLocal(new Date(times[times.length - 1])), gaps };
 }
 
-export const LIMITS = "Only tracks in the Music library are counted (songs streamed without adding them are invisible), and only plays after logging started. Plays are known per interval between snapshots: the day of each track's latest play is exact, other plays in a multi day interval are counted as uncertain_day_plays. late_sync_plays arrived later through sync (for example from an iPhone).";
+export const LIMITS = "From the first snapshot on, only tracks in the Music library are counted (songs streamed without adding them are invisible), and plays are known per interval between snapshots: the day of each track's latest play is exact, other plays in a multi day interval are counted as uncertain_day_plays. late_sync_plays arrived later through sync (for example from an iPhone). Before the first snapshot, plays come from an imported Apple data export when there is one (coverage.export): exact per play, including songs not in the library (not_in_library_plays).";
 
 /** Placed plays in [since, until) with their catalog entry, filtered by query. */
 function playsIn(log, since, until, query) {
   const out = [];
+  for (const p of log.exported?.plays || []) {
+    if (p.at < since || p.at >= until) continue;
+    if (query && !trackMatches(p.c, query)) continue;
+    out.push({ at: p.at, n: 1, uncertain: 0, late: false, id: p.id, c: p.c, exported: true, in_library: p.in_library });
+  }
   for (const ev of log.events) {
     const p = placeEvent(ev);
     if (p.at < since || p.at >= until) continue;
@@ -183,19 +189,25 @@ export function topPlays(log, { since, until, group_by = "track", query, limit =
     let g = groups.get(key);
     if (!g) {
       g = group_by === "artist" ? { artist: p.c.artist } : group_by === "album" ? { album: p.c.album, artist: p.c.artist } : { name: p.c.name, artist: p.c.artist, album: p.c.album, id: p.id };
-      Object.assign(g, { plays: 0, uncertain_day_plays: 0, late_sync_plays: 0, last_play: 0 });
+      Object.assign(g, { plays: 0, uncertain_day_plays: 0, late_sync_plays: 0, last_play: 0, exported: 0, not_in_library: 0 });
       if (group_by !== "track") g.tracks = new Set();
       groups.set(key, g);
     }
     g.plays += p.n;
     g.uncertain_day_plays += p.uncertain;
     if (p.late) g.late_sync_plays += p.n;
+    if (p.exported) { g.exported += p.n; if (!p.in_library) g.not_in_library += p.n; }
     g.last_play = Math.max(g.last_play, p.at);
     if (g.tracks) g.tracks.add(p.id);
   }
   const rows = [...groups.values()]
     .sort((a, b) => b.plays - a.plays || b.last_play - a.last_play)
-    .map(({ tracks, last_play, ...g }) => ({ ...g, ...(tracks ? { tracks: tracks.size } : {}), last_play: isoLocal(new Date(last_play)) }));
+    .map(({ tracks, last_play, exported, not_in_library, ...g }) => ({
+      ...g, ...(tracks ? { tracks: tracks.size } : {}),
+      // Only when the group has imported plays, so snapshot-only answers look as before.
+      ...(exported ? { exported_plays: exported, not_in_library_plays: not_in_library } : {}),
+      last_play: isoLocal(new Date(last_play)),
+    }));
   return { total_plays: rows.reduce((s, r) => s + r.plays, 0), count: rows.length, items: rows.slice(0, limit) };
 }
 
@@ -214,8 +226,11 @@ export function timeline(log, { since, until, bucket = "day", query }) {
     const k = key(d);
     if (!rows.has(k)) rows.set(k, { period: k, plays: null, uncertain_day_plays: 0, late_sync_plays: 0 });
     const r = rows.get(k);
-    // A day counts as logged when it overlaps the span between the first and last snapshot.
-    if (addDays(d, 1) > first && d <= lastT && r.plays === null) r.plays = 0;
+    // A day counts as logged when it overlaps the span between the first and last snapshot,
+    // or the span of an imported export (a complete per-play log, so a quiet day is a real 0).
+    const ex = log.exported;
+    const inExport = ex && addDays(d, 1).getTime() > ex.from && d.getTime() <= ex.to;
+    if (((addDays(d, 1) > first && d <= lastT) || inExport) && r.plays === null) r.plays = 0;
   }
   for (const p of playsIn(log, since, until, query)) {
     const r = rows.get(key(new Date(p.at)));
@@ -284,7 +299,10 @@ export const readCatalog = () => readJson(catalogPath()) || { v: VERSION, tracks
 export function loadLog() {
   const { entries, damaged } = readEntries();
   const { events, anomalies, times } = replay(entries);
-  return { events, anomalies, times, damaged, catalog: readCatalog(), state: readState(entries) };
+  const catalog = readCatalog();
+  // Imported plays only before the first snapshot: after it the snapshots are the source.
+  const exported = importedHistory(readImport(), catalog, times.length ? times[0] : Infinity);
+  return { events, anomalies, times, damaged, catalog, exported, state: readState(entries) };
 }
 
 /** Exclusive lock; a lock older than 10 minutes is stale (a crashed run). */
@@ -341,5 +359,10 @@ export function status() {
     plays_logged: l.events.reduce((s, e) => s + e.n, 0),
     resets: l.anomalies.length,
     damaged_lines: l.damaged,
+    export: l.exported ? {
+      from: isoLocal(new Date(l.exported.from)), to: isoLocal(new Date(l.exported.to)),
+      plays: l.exported.plays.length, skips: l.exported.skips,
+      not_in_library_plays: l.exported.plays.filter((p) => !p.in_library).length,
+    } : null,
   };
 }

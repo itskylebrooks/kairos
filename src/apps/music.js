@@ -112,19 +112,23 @@ function withCoverage(log, from, to, result) {
   return {
     range: { from: isoLocal(from), to: isoLocal(to) },
     ...result,
-    coverage: { ...coverage(log.times, from.getTime(), to.getTime()), resets: log.anomalies.filter((a) => inRange(a.at)).length },
+    coverage: {
+      ...coverage(log.times, from.getTime(), to.getTime()),
+      resets: log.anomalies.filter((a) => inRange(a.at)).length,
+      ...(log.exported ? { export: { from: isoLocal(new Date(log.exported.from)), to: isoLocal(new Date(log.exported.to)) } } : {}),
+    },
     note: LIMITS,
   };
 }
 
 async function musicHistoryStatus() {
   const s = status();
-  return s.snapshots ? s : { ...s, message: NOT_ON };
+  return s.snapshots || s.export ? s : { ...s, message: NOT_ON };
 }
 
 async function musicHistoryTop({ since, until, group_by = "track", query, limit } = /** @type {any} */ ({})) {
   const log = loadLog();
-  if (!log.times.length) throw new UserError(NOT_ON);
+  if (!log.times.length && !log.exported) throw new UserError(NOT_ON);
   const { from, to } = range(since, until, 30);
   const r = topPlays(log, { since: from.getTime(), until: to.getTime(), group_by, query, limit: clampInt(limit, 1, 500, 25) });
   return withCoverage(log, from, to, { group_by, ...(query ? { query } : {}), total_plays: r.total_plays, count: r.count, items: r.items });
@@ -132,7 +136,7 @@ async function musicHistoryTop({ since, until, group_by = "track", query, limit 
 
 async function musicHistoryTimeline({ since, until, bucket = "day", query } = /** @type {any} */ ({})) {
   const log = loadLog();
-  if (!log.times.length) throw new UserError(NOT_ON);
+  if (!log.times.length && !log.exported) throw new UserError(NOT_ON);
   const { from, to } = range(since, until, bucket === "month" ? 365 : bucket === "week" ? 84 : 14);
   if ((to.getTime() - from.getTime()) / 86400e3 > 3700) throw new UserError("The range is too long (ten years at most).");
   const rows = timeline(log, { since: from.getTime(), until: to.getTime(), bucket, query });
@@ -166,12 +170,12 @@ export const tools = [
   }),
   defineTool({
     name: "music_history_status", app: "music", title: "Play log status", annotations: READ, handler: musicHistoryStatus,
-    description: "Whether the Music play log is on, since when it has data, the last snapshot and the last check. The play log saves play counts several times a day, so history exists only from its first snapshot on.",
+    description: "Whether the Music play log is on, since when it has data, the last snapshot and the last check, and the span of an imported Apple data export (export). The play log saves play counts several times a day; an imported export adds exact plays from before the first snapshot.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   }),
   defineTool({
     name: "music_history_top", app: "music", title: "Most played in a period", annotations: READ, handler: musicHistoryTop,
-    description: "From the Music play log: most played tracks, artists or albums between since and until (a bare until date includes that day; default the last 30 days), optionally filtered by query (track, artist or album words). Answers \"what did I listen to yesterday\" or \"most played artists in September\". Read coverage: plays before logging started or during gaps are unknown.",
+    description: "From the Music play log: most played tracks, artists or albums between since and until (a bare until date includes that day; default the last 30 days), optionally filtered by query (track, artist or album words). Answers \"what did I listen to yesterday\" or \"most played artists in September\". Read coverage: plays before logging started or during gaps are unknown, unless coverage.export shows an imported Apple data export for that time.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {

@@ -60,7 +60,7 @@ export const APP_HELP = {
     read: ["what is playing", "recently and most played songs", "search the library", "playlists", "with the play log: what you listened to per day, week or month"],
     readTools: ["music_now", "music_played", "music_top", "music_search", "music_playlists", "music_history_status", "music_history_top", "music_history_timeline"],
     examples: ["What's playing?", "What did I listen to most this month?", "How often did I play this artist per week?"],
-    limits: ["Read only for now.", "Music itself keeps only each song's total plays and last play date; per day history exists only from when the play log was switched on.", "Songs streamed without adding them to the library are invisible."],
+    limits: ["Read only for now.", "Music itself keeps only each song's total plays and last play date; per day history exists from when the play log was switched on, and before that only if an Apple data export was imported (src/cli/music-import.js).", "In the snapshot log, songs streamed without adding them to the library are invisible; an imported export includes them."],
   },
 };
 

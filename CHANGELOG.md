@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Music play log**
+- New command `src/cli/music-import.js`: import Apple's data export (privacy.apple.com, "Apple Media Services information") into the play log, as exact plays from before the first snapshot. Only time, seconds listened, song, artist and album are kept. `music_history_top` and `music_history_timeline` use imported plays before the first snapshot and report them (`exported_plays`, `not_in_library_plays`, `coverage.export`); `music_history_status` shows the import.
+
 **Fixes from the code review (REVIEW.md)**
 - **Notes: a write can no longer land in another note.** Shortcuts finds notes by searching titles and text, not by exact title, so its one match could be a different note that mentions the same words (possible when the target was created or renamed seconds earlier). Before every write Kairos now checks that the note Shortcuts finds is the target, and refuses otherwise; after the write it checks that the text (or tag) arrived in the note itself and no longer reports success when it did not.
 - **Notes: `notes_replace` and `notes_edit` no longer empty a note they cannot write to.** The check above runs before anything is cleared. Before, such a note was emptied, the write refused, and the old text put back by script, which lost title and heading styles and checklists.

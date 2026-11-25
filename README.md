@@ -186,7 +186,7 @@ How it works:
 
 What it cannot know, and says so in every answer:
 
-- plays before logging started, and plays of songs that are **not in your library** (streamed without adding them),
+- plays before logging started (unless you import your Apple data export, see below), and plays of songs that are **not in your library** (streamed without adding them),
 - the exact time of each play: plays are known per interval between snapshots, and the day of each song's latest play is exact,
 - plays from other devices arrive when they sync and are reported as `late_sync_plays`.
 
@@ -196,6 +196,21 @@ Turn it off with `./install.sh --music-log off`. Your saved history stays; delet
 runtime/node-kairos src/cli/music-log.js snapshot --force
 runtime/node-kairos src/cli/music-log.js status
 ```
+
+### Importing your Apple data export
+
+The play log only knows plays from its first snapshot on. Apple's privacy export ([privacy.apple.com](https://privacy.apple.com), "Apple Media Services information") has every play with an exact time, so it can fill in the history before that:
+
+```bash
+runtime/node-kairos src/cli/music-import.js ~/Downloads/"Apple Media Services Information Part 1 of 2"
+```
+
+Pass the export folder or its zip. Kairos reads only `Apple Music Play Activity.csv` and `Apple Music - Play History Daily Tracks.csv` and keeps time, seconds listened, song, artist and album, nothing else (no locations, IP addresses or device identifiers). The result is a separate file, `music/imports/apple-export.json`; the snapshot log is never changed.
+
+- A play counts from 30 seconds on, or when the song ran to its end; earlier skips are kept as skips.
+- Imported plays are used only **before the first snapshot**, so nothing is counted twice. Where the export and the log overlap, the import prints both counts per day as a check.
+- The export also has songs you streamed without adding them to your library. They are included and reported as `not_in_library_plays`.
+- Import a newer export the same way later: plays merge by Apple's event ID, without duplicates. `music-import.js status` shows what was imported, `music-import.js remove` deletes the import.
 
 ## Security
 
