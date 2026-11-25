@@ -70,11 +70,39 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
     const n = Array.isArray(args.ids) ? args.ids.length : 1;
     let r;
     try { r = recentRemovals(removers); } catch { throw new UserError("Kairos could not read its activity log to check the removal limit, so nothing was removed."); }
+    // Removals whose log entry could not be written still count (kept in memory for the hour).
+    const hourAgo = Date.now() - 3600e3;
+    for (const u of unlogged) if (u.t > hourAgo) { r.count += u.n; if (r.oldest === null || u.t < r.oldest) r.oldest = u.t; }
     if (r.count + n > maxRemovals) {
       const free = r.oldest ? new Date(r.oldest + 3600e3).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null;
       throw new UserError(`Removal limit reached: Kairos removed ${r.count} item${r.count === 1 ? "" : "s"} in the last hour and allows ${maxRemovals} per hour. Nothing was removed. ${free ? `Try again after ${free}` : "Try again later"}, or ask the user; do not try to get around the limit.`);
     }
   }
+  /** Removals made but not logged (the log could not be written): counted by checkRemovals. */
+  const unlogged = [];
+
+  /**
+   * Changes run one at a time, in the order they arrive: the removal limit is checked against
+   * a log that already holds every earlier change (calls sent together cannot all pass the
+   * check first), and two scripts never write to an app at the same moment (which jams Notes).
+   * Reads and previews are not queued.
+   * @type {Promise<unknown>}
+   */
+  let writes = Promise.resolve();
+  /** @template T @param {() => Promise<T>} fn @returns {Promise<T>} */
+  const inTurn = (fn) => {
+    const next = writes.then(fn);
+    writes = next.catch(() => {});
+    return next;
+  };
+  /** Runs a change in its turn: limit check, handler, activity log. */
+  const change = (tool, name, rest, redeem) => inTurn(async () => {
+    checkRemovals(tool, rest);
+    if (redeem) redeem();
+    const data = await tool.handler(rest, ctx);
+    return isPlainObject(data) ? journal(tool, name, data, rest) : data;
+  });
+
   const listed = active.map((t) => describeTool(t, { confirm }));
   /** What tools may know about the server: its configuration (for permission checks). */
   const ctx = Object.freeze({ config });
@@ -99,8 +127,7 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
       } else if (tool.preview && !confirm) {
         // Previews are off (KAIROS_CONFIRM=off): the change runs at once, and is logged as usual.
         const { confirmation, ...rest } = args;
-        checkRemovals(tool, rest);
-        data = await tool.handler(rest, ctx);
+        data = await change(tool, name, rest);
       } else if (tool.preview) {
         // Two step: without a confirmation nothing changes, the tool only previews.
         const { confirmation, ...rest } = args;
@@ -110,16 +137,13 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
           data = { changed: false, preview: summary, ...details, confirmation: issueToken(name, rest), expires_in_minutes: 10, note: PREVIEW_NOTE };
           previewed = true;
         } else {
-          checkRemovals(tool, rest);
-          redeemToken(name, rest, confirmation);
-          data = await tool.handler(rest, ctx);
+          data = await change(tool, name, rest, () => redeemToken(name, rest, confirmation));
         }
       } else {
-        data = await tool.handler(args, ctx);
+        data = await change(tool, name, args);
       }
       // Every result passes the central safeguards: text from others cleaned and marked, size capped.
-      // Only real changes are logged; a preview changes nothing.
-      if (!tool.annotations.readOnlyHint && !previewed && isPlainObject(data)) data = journal(tool, name, data);
+      // Only real changes are logged (inside change()); a preview changes nothing.
       // Fields starting with "_" are internal (raw helper output, journals) and never leave Kairos.
       if (isPlainObject(data)) data = Object.fromEntries(Object.entries(data).filter(([k]) => !k.startsWith("_")));
       const marked = markUntrusted(isPlainObject(data) ? data : { result: data ?? null });
@@ -147,7 +171,7 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
    * Records a successful change in the activity log. Write tools return a private _journal
    * (before and after state); it is stored, never sent to Claude, and replaced by activity_id.
    */
-  function journal(tool, name, data) {
+  function journal(tool, name, data, args) {
     const { _journal, ...rest } = data;
     if (_journal === false) return rest; // the tool changed nothing (a move to where the item already is)
     const j = _journal ?? { action: "change", target: { kind: tool.app, id: null }, summary: tool.title, undo: { possible: false, reason: "This change was not described for the log." } };
@@ -156,6 +180,7 @@ export function createServer({ tools = ALL_TOOLS, config = readConfig(), maxRemo
       return { ...rest, activity_id: entry.id };
     } catch (e) {
       log("activity log:", e);
+      if (tool.removes) unlogged.push({ t: Date.now(), n: Array.isArray(j.before) ? j.before.length : Array.isArray(args?.ids) ? args.ids.length : 1 });
       return { ...rest, activity_log_error: "The change was made, but it could not be written to the activity log." };
     }
   }

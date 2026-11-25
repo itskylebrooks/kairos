@@ -175,3 +175,46 @@ test("only removals count: creating, moving and marking are never limited", asyn
     assert.equal(r.isError, undefined);
   }
 });
+
+test("removal limit: calls sent together cannot all pass the check, and one step tools are limited too", async () => {
+  const { DELETE, MOVE, defineTool } = await import("../src/lib/tools.js");
+  const removed = [], running = [];
+  let most = 0;
+  const handler = async ({ id }) => {
+    running.push(id); most = Math.max(most, running.length);
+    await new Promise((r) => setTimeout(r, 10));
+    running.pop(); removed.push(id);
+    return { dropped: 1, _journal: { action: "trash", target: { kind: "note", id }, summary: "Dropped.", before: { id }, undo: { possible: false, reason: "test" } } };
+  };
+  const schema = { type: "object", additionalProperties: false, properties: { id: { type: "string" } } };
+  const tools = [
+    defineTool({ name: "notes_drop", app: "notes", title: "Drop", description: "Invented.", annotations: DELETE, removes: true, inputSchema: schema, preview: async () => ({ summary: "Drop." }), handler }),
+    // Like notes_trash: one step, no preview.
+    defineTool({ name: "notes_bin", app: "notes", title: "Bin", description: "Invented.", annotations: MOVE, removes: true, inputSchema: schema, handler }),
+  ];
+  for (const [name, confirm] of [["notes_drop", "off"], ["notes_bin", "on"], ["notes_bin", "off"]]) {
+    rmSync(activityDir(), { recursive: true, force: true });
+    removed.length = 0; most = 0;
+    const s = createServer({ tools, config: readConfig({ KAIROS_APPS: "notes", KAIROS_WRITE: "notes", KAIROS_CONFIRM: confirm }), maxRemovals: 3 });
+    const results = await Promise.all(Array.from({ length: 10 }, (_, i) => s.handle({ jsonrpc: "2.0", id: i, method: "tools/call", params: { name, arguments: { id: `N${i}` } } })));
+    assert.deepEqual(removed, ["N0", "N1", "N2"], `${name}, previews ${confirm}: three removed, in the order sent`);
+    assert.equal(results.filter((r) => r.result.isError && /Removal limit reached/.test(r.result.content[0].text)).length, 7);
+    assert.equal(most, 1, "changes run one at a time");
+  }
+});
+
+test("removal limit: a removal that could not be logged still counts", async () => {
+  const { MOVE, defineTool } = await import("../src/lib/tools.js");
+  const { chmodSync, mkdirSync } = await import("node:fs");
+  const bin = defineTool({ name: "notes_bin", app: "notes", title: "Bin", description: "Invented.", annotations: MOVE, removes: true, inputSchema: { type: "object", properties: { id: { type: "string" } } },
+    handler: async ({ id }) => ({ dropped: 1, _journal: { action: "trash", target: { kind: "note", id }, summary: "Dropped.", before: { id } } }) });
+  const s = createServer({ tools: [bin], config: readConfig({ KAIROS_APPS: "notes", KAIROS_WRITE: "notes" }), maxRemovals: 2 });
+  const call = async (id) => (await s.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "notes_bin", arguments: { id } } })).result;
+  mkdirSync(activityDir(), { recursive: true });
+  chmodSync(activityDir(), 0o500); // the log cannot be written
+  try {
+    assert.match((await call("A")).structuredContent.activity_log_error, /could not be written/);
+    assert.equal((await call("B")).structuredContent.dropped, 1);
+    assert.match((await call("C")).content[0].text, /Removal limit reached/);
+  } finally { chmodSync(activityDir(), 0o700); }
+});

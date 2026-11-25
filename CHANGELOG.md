@@ -7,6 +7,8 @@
 - **Notes: `notes_replace` and `notes_edit` no longer empty a note they cannot write to.** The check above runs before anything is cleared. Before, such a note was emptied, the write refused, and the old text put back by script, which lost title and heading styles and checklists.
 - **Notes: `notes_replace` refuses notes whose checklist ticks cannot be read**, as `notes_edit` already did and the README said.
 - Notes: renaming through `notes_replace` no longer waits for Shortcuts to learn the new title; the Markdown title line renames the note.
+- **The removal limit now holds for `notes_trash` and for calls sent together.** One step removing tools (`notes_trash`) were never checked against the limit of 20 per hour, and calls sent at the same moment could all pass the check before any of them was logged. Changes now run one at a time, in the order they arrive, each checked against a log that holds every earlier change. A removal whose log entry cannot be written still counts.
+- Changes no longer run at the same moment: two scripts writing to Notes at once could jam it.
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**
