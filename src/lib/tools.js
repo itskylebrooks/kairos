@@ -135,6 +135,11 @@ export function validateArgs(schema, args) {
     if (v === undefined) continue;
     if (p.type && !fits(v, p.type)) throw new UserError(`Argument "${k}" must be ${[].concat(p.type).join(" or ")}.`);
     if (p.enum && !p.enum.includes(v)) throw new UserError(`Argument "${k}" must be one of: ${p.enum.join(", ")}.`);
+    // Lists: every entry has the type the schema names (ids are strings, not numbers or objects).
+    if (Array.isArray(v) && p.items?.type) {
+      const bad = v.findIndex((x) => !fits(x, p.items.type));
+      if (bad >= 0) throw new UserError(`Argument "${k}" must be a list of ${[].concat(p.items.type).join(" or ")} values (entry ${bad + 1} is not).`);
+    }
   }
   return a;
 }

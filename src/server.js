@@ -274,6 +274,9 @@ export function serveStdio(server, { input = process.stdin, output = process.std
 }
 
 function main() {
+  // One stray error must not end the server in the middle of a conversation: log it and go on.
+  process.on("unhandledRejection", (e) => log("unhandled rejection:", e));
+  process.on("uncaughtException", (e) => log("uncaught exception:", e));
   sealScripts(); // every script is defined by now; none can be added while serving
   const config = readConfig();
   for (const w of config.warnings) log(w);

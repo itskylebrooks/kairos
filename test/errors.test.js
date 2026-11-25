@@ -14,3 +14,8 @@ test("permission errors say what to allow and where", () => {
   assert.match(e.message, /Notes/);
   assert.match(e.message, /Privacy & Security > Automation/);
 });
+
+test("only real permission failures count, not every \"not allowed\"", () => {
+  assert.equal(isPermissionError(new Error("Error: Not allowed to send Apple events to Mail.")), true);
+  assert.equal(isPermissionError(new Error("execution error: Error: This operation is not allowed for a locked note.")), false);
+});

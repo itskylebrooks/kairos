@@ -66,3 +66,10 @@ test("validateArgs: names inherited from Object.prototype are not known argument
   bad(JSON.parse('{"id":"x","__proto__":{"a":1}}'), /Unknown argument "__proto__"/);
   bad(Object.create({ id: "inherited" }), /Missing required argument "id"/);
 });
+
+test("validateArgs: entries of a list have the type the schema names", () => {
+  const schema = { type: "object", additionalProperties: false, properties: { ids: { type: "array", items: { type: "string" } }, any: { type: "array" } } };
+  assert.deepEqual(validateArgs(schema, { ids: ["a", "b"], any: [1, {}] }), { ids: ["a", "b"], any: [1, {}] });
+  assert.throws(() => validateArgs(schema, { ids: ["a", 2] }), (e) => e instanceof UserError && /"ids" must be a list of string values \(entry 2 is not\)/.test(e.message));
+  assert.throws(() => validateArgs(schema, { ids: [{}] }), UserError);
+});

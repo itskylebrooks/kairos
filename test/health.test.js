@@ -196,3 +196,9 @@ test("paths that differ only in case name the same file (macOS folders are case 
   assert.equal(samePath(node, node.replace("runtime", "RUNTIME")), true);
   assert.equal(samePath(node, join(root, "runtime", "other")), false);
 });
+
+test("the health check counts removals of exactly the tools that remove", async () => {
+  const { REMOVERS } = await import("../src/lib/health.js");
+  const { ALL_TOOLS } = await import("../src/apps/index.js");
+  assert.deepEqual([...REMOVERS].sort(), ALL_TOOLS.filter((t) => t.removes).map((t) => t.name).sort());
+});

@@ -119,3 +119,10 @@ test("names of places are cleaned in items from others, but not listed as untrus
   assert.equal(r.events[0].folder, "Shared plans");
   assert.deepEqual(r.events[0].untrusted_fields, ["title"]);
 });
+
+test("input too large for one script call is refused with a clear message", async () => {
+  const { defineScript, jxa } = await import("../src/lib/osascript.js");
+  let script;
+  try { script = defineScript("test.big", "function run(argv) { return '{}'; }"); } catch { return; } // registry already sealed by another test
+  await assert.rejects(jxa(script, { text: "x".repeat(800_000) }), (e) => e instanceof UserError && /too much text for one call/.test(e.message));
+});

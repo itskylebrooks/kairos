@@ -2,11 +2,12 @@
 // the modules load, and the registry is sealed before the first request is handled. Input
 // never becomes code: it travels as JSON in argv[0] and each script parses it with
 // JSON.parse(argv[0]); scripts return JSON.stringify(...).
-import { isPermissionError, permissionError } from "./errors.js";
+import { UserError, isPermissionError, permissionError } from "./errors.js";
 import { fakeFixtures, fakeOsascript } from "./fake.js";
 import { run } from "./run.js";
 
 const OSASCRIPT = "/usr/bin/osascript";
+const MAX_ARG_BYTES = 700_000;
 const registry = new WeakSet();
 let sealed = false;
 
@@ -40,9 +41,15 @@ export async function jxa(script, input = {}, { app, timeoutMs = 60000 } = {}) {
   if (!registry.has(script)) throw new Error("Only scripts registered with defineScript() at startup may run.");
   const fx = fakeFixtures();
   if (fx) return fakeOsascript(fx, script.name, input);
+  // Input travels as one command line argument, and macOS limits those (about 1 MB with the
+  // script and the environment): say so clearly instead of failing to start the script.
+  const arg = JSON.stringify(input);
+  if (Buffer.byteLength(arg) + Buffer.byteLength(script.source) > MAX_ARG_BYTES) {
+    throw new UserError(`This is too much text for one call (${arg.length.toLocaleString("en")} characters). Split it into smaller parts.`);
+  }
   let out;
   try {
-    out = await run(OSASCRIPT, ["-l", "JavaScript", "-e", script.source, JSON.stringify(input)], { timeoutMs });
+    out = await run(OSASCRIPT, ["-l", "JavaScript", "-e", script.source, arg], { timeoutMs });
   } catch (e) {
     if (app && isPermissionError(e)) throw permissionError(app);
     throw e;

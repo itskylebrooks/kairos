@@ -9,7 +9,8 @@ export class UserError extends Error {
 }
 
 // osascript: -1743 = not authorized to send Apple Events, -10004 = privilege violation.
-const PERMISSION_RE = /not allowed|not authori[sz]ed|-1743|-10004/i;
+// Only these: "not allowed" alone also appears in errors that have nothing to do with permissions.
+const PERMISSION_RE = /not authori[sz]ed|not allowed to send apple events|not allowed assistive access|-1743|-10004/i;
 
 /** @param {unknown} e */
 export const isPermissionError = (e) => PERMISSION_RE.test(String(e instanceof Error ? e.message : e));

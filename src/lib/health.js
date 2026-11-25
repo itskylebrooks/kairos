@@ -79,7 +79,8 @@ export function samePath(a, b) {
   return typeof a === "string" && typeof b === "string" && real(a) === real(b);
 }
 
-const REMOVERS = new Set(["notes_trash", "calendar_delete", "reminders_delete", "mail_trash"]);
+/** The tools marked removes: true (a test keeps this list equal to them). */
+export const REMOVERS = new Set(["notes_trash", "notes_folder_delete", "calendar_delete", "reminders_delete", "mail_trash"]);
 const removalsNow = () => { try { return recentRemovals(REMOVERS).count; } catch { return "?"; } };
 
 const kairosVersion = (root) => { try { return JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version; } catch { return null; } };

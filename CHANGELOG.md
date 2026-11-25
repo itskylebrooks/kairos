@@ -19,6 +19,7 @@
 - `calendar_read` and `reminders_read`: search ignores accents like every other search ("cafe" finds "Café", "елка" finds "Ёлка").
 - **Installer: the private Node is pinned.** One Node.js version with its checksum written in `install.sh`, as for the EventKit helper. Before, the newest 24.x and its checksum file came from the same server in the same run, which only caught a broken download.
 - README and SECURITY.md now say plainly that a program already running as you can borrow the permissions granted to Kairos, and what to do about it.
+- Smaller hardening: lists in arguments are checked entry by entry; text too large for one script call is refused with a clear message; only real permission failures are reported as such; too much output is no longer reported as a timeout; short blocking commands have a timeout; a stray internal error no longer ends the server; the health check's removal count includes deleted folders.
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**

@@ -31,8 +31,10 @@ export function run(cmd, args, { timeoutMs = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 128 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
-        const timedOut = err.killed && err.signal === "SIGKILL";
-        const msg = timedOut ? `${cmd} took longer than ${timeoutMs / 1000}s and was stopped.` : String(stderr || err.message || err);
+        // Too much output also ends in a kill: tell it apart from a timeout.
+        const tooMuch = /** @type {any} */ (err).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        const timedOut = !tooMuch && err.killed && err.signal === "SIGKILL";
+        const msg = tooMuch ? `${cmd} returned more output than Kairos accepts and was stopped.` : timedOut ? `${cmd} took longer than ${timeoutMs / 1000}s and was stopped.` : String(stderr || err.message || err);
         reject(new Error(msg.trim().slice(0, 500)));
         return;
       }
@@ -41,8 +43,12 @@ export function run(cmd, args, { timeoutMs = 30000 } = {}) {
   });
 }
 
-/** Synchronous variant for short commands (launchctl, shortcuts sign). */
-export function runSync(cmd, args) {
+/**
+ * Synchronous variant for short commands (launchctl, shortcuts sign). It blocks everything
+ * else while it runs, so it has a timeout too.
+ * @param {string} cmd @param {string[]} args @param {{ timeoutMs?: number }} [opts]
+ */
+export function runSync(cmd, args, { timeoutMs = 60000 } = {}) {
   check(cmd);
-  return execFileSync(cmd, args, { stdio: "pipe" }).toString();
+  return execFileSync(cmd, args, { stdio: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" }).toString();
 }
