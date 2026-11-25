@@ -162,3 +162,32 @@ test("through the server: read tools get a cursor, write tools do not, and parts
   assert.equal(seen.length, 400);
   assert.deepEqual(seen.map((n) => n.id), notes(400).map((n) => n.id));
 });
+
+test("a cut list with its own offset paging says where the part starts and how many it holds", () => {
+  // The tool was asked for 50 from offset 100 and has more after them; only some fit one part.
+  const result = { total: 400, offset: 100, limit: 50, has_more: true, notes: notes(50) };
+  const args = { limit: 50, offset: 100 };
+  const first = fitResult(result, { maxChars: 6_000, tool: "notes_list", args });
+  const n = first.notes.length;
+  assert.ok(n > 0 && n < 50);
+  assert.deepEqual([first.offset, first.limit, first.has_more], [100, n, true]);
+  // Both ways on agree: offset + limit names the first note this part left out...
+  assert.equal(first.offset + first.limit, 100 + n);
+  // ...and so does the cursor.
+  const second = fitResult(result, { maxChars: 6_000, tool: "notes_list", args, cursor: first.paging.cursor });
+  assert.equal(second.offset, 100 + n);
+  assert.equal(second.limit, second.notes.length);
+  assert.equal(second.notes[0].title, `Kairos Test ${n}`);
+  // The last part keeps the tool's own has_more: more notes exist beyond these 50.
+  const parts = allParts(result, 6_000, "notes_list", args);
+  const last = parts.at(-1);
+  assert.equal(last.paging.has_more, false);
+  assert.equal(last.has_more, true);
+  assert.equal(last.offset + last.limit, 150);
+  assert.equal(parts.reduce((s, p) => s + p.notes.length, 0), 50);
+  // A result that fits, and lists without offset paging, are left as they are.
+  assert.deepEqual(fitResult(result, { maxChars: 100_000, tool: "notes_list", args }), result);
+  const plain = fitResult({ total: 50, messages: notes(50) }, { maxChars: 6_000, tool: "mail_search", args: {} });
+  assert.equal(plain.total, 50);
+  assert.equal(plain.offset, undefined);
+});

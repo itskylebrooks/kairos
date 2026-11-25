@@ -9,6 +9,7 @@
 - Notes: renaming through `notes_replace` no longer waits for Shortcuts to learn the new title; the Markdown title line renames the note.
 - **The removal limit now holds for `notes_trash` and for calls sent together.** One step removing tools (`notes_trash`) were never checked against the limit of 20 per hour, and calls sent at the same moment could all pass the check before any of them was logged. Changes now run one at a time, in the order they arrive, each checked against a log that holds every earlier change. A removal whose log entry cannot be written still counts.
 - Changes no longer run at the same moment: two scripts writing to Notes at once could jam it.
+- **Paging: no notes skipped when a list is cut to fit one result.** A default `notes_list` can exceed the result size (43 of 50 notes fit on a large library), and its `limit: 50` then suggested continuing at offset 50, which skipped the notes left out. A cut list now reports the `offset` it starts at and, as `limit`, the number of items it holds, so continuing by offset and continuing by cursor give the same notes.
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**

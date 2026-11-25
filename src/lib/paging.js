@@ -124,7 +124,12 @@ function items(result, f, pos, h, maxChars) {
   if (from > total) throw stale();
   const build = (taken) => {
     const next = from + taken.length, has_more = next < total;
-    return { ...result, [f]: taken, paging: { unit: "items", field: f, total, offset: from, returned: taken.length, has_more, ...(has_more ? { cursor: encodeCursor({ h, f, o: next, n: total }) } : {}), ...changed } };
+    // A tool with its own offset paging (offset, limit, has_more) reports this part truthfully:
+    // where it starts and how many items it holds. Otherwise "offset + limit" as the next
+    // offset would skip the items this part left out.
+    const own = typeof result.offset === "number" && typeof result.limit === "number"
+      ? { offset: result.offset + from, limit: taken.length, ...("has_more" in result ? { has_more: has_more || !!result.has_more } : {}) } : {};
+    return { ...result, ...own, [f]: taken, paging: { unit: "items", field: f, total, offset: from, returned: taken.length, has_more, ...(has_more ? { cursor: encodeCursor({ h, f, o: next, n: total }) } : {}), ...changed } };
   };
   const base = size(build([])) + 120; // the cursor grows a little with larger offsets
   if (base > maxChars) throw tooLarge(size(result), maxChars);
