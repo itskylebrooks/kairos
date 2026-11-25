@@ -6,12 +6,14 @@
 // a note and type text, and the write lands wherever they choose. So every write sits
 // inside an If that only passes when its inputs are known to be there.
 import {
-  DV, attachment, count, descriptor, endIf, getText, getValueForKey, ifIs, real, ref, text, uuid, workflow,
+  DV, attachment, count, countChars, descriptor, endIf, getText, getValueForKey, ifIs, otherwise, real, ref, text, uuid, workflow,
 } from "../lib/wfbuild.js";
 
 export const SHORTCUT_CREATE = "Kairos: Create Note";
 export const SHORTCUT_APPEND = "Kairos: Append to Note";
 export const SHORTCUT_READ = "Kairos: Read Note";
+export const SHORTCUT_PREPEND = "Kairos: Prepend to Note";
+export const SHORTCUT_TAG = "Kairos: Tag Note";
 /** Names used before 0.12; such shortcuts are no longer run and can be deleted. */
 export const OLD_SHORTCUT_NAMES = Object.freeze(["Kairos Notes Create", "Kairos Notes Append", "Kairos Notes Read"]);
 
@@ -37,8 +39,13 @@ const findNotesByName = (id, nameText, limit) => ({
   },
 });
 
-/** Legacy Append to Note action, backed by AppendToNoteLinkAction, Markdown parsed by Notes. */
-const appendMarkdown = (textRef, noteRef) => ({
+/**
+ * Legacy Append to Note action, backed by AppendToNoteLinkAction, Markdown parsed by Notes.
+ * operation "prepend" writes right under the title (verified on macOS 27, 2026-11-25). Its
+ * "section" parameter is ignored by this action; the newer action that honours it never
+ * receives the text and asks a person instead, so Kairos never uses either for sections.
+ */
+const appendMarkdown = (textRef, noteRef, operation = null) => ({
   WFWorkflowActionIdentifier: "is.workflow.actions.appendnote",
   WFWorkflowActionParameters: {
     UUID: uuid(),
@@ -46,6 +53,7 @@ const appendMarkdown = (textRef, noteRef) => ({
     WFInput: text(textRef),
     WFNote: attachment(noteRef),
     interpretAsMarkdown: true,
+    ...(operation ? { operation } : {}),
   },
 });
 
@@ -86,7 +94,7 @@ function buildCreate() {
  * in:  {"name": "...", "markdown": "..."}
  * out: "matches: N" (appended only when N is 1)
  */
-function buildAppend() {
+function buildAppend(operation = null) {
   const kn = uuid(), km = uuid(), tm = uuid(), fn = uuid(), c = uuid(), tc = uuid(), g = uuid();
   return workflow([
     getValueForKey(kn, "name"),
@@ -96,7 +104,60 @@ function buildAppend() {
     count(c, ref(fn, "Note")),
     getText(tc, text(ref(c, "Count"))),
     ifIs(g, "1", ref(tc, "Text")),
-    appendMarkdown(ref(tm, "Text"), ref(fn, "Note")),
+    appendMarkdown(ref(tm, "Text"), ref(fn, "Note"), operation),
+    endIf(g),
+    getText(uuid(), text("matches: ", ref(c, "Count"))),
+  ]);
+}
+
+/**
+ * Like Append, but writes right under the title.
+ * in:  {"name": "...", "markdown": "..."}
+ * out: "matches: N" (written only when N is 1)
+ */
+const buildPrepend = () => buildAppend("prepend");
+
+/**
+ * Add a tag to, or remove it from, the note with this exact name, only when exactly one note
+ * matches and the tag is not empty: an empty tag name makes Create Tag open a window asking a
+ * person (verified on macOS 27; "has any value" does not catch an empty text, a character
+ * count of 0 does). Writing "#tag" as text never makes a real tag; Create Tag
+ * then Add Tags to Notes does (verified on macOS 27, 2026-11-25).
+ * in:  {"name": "...", "tag": "<name without #>", "mode": "add" | "remove"}
+ * out: "matches: N" (changed only when N is 1)
+ */
+function buildTag() {
+  const kn = uuid(), kt = uuid(), km = uuid(), tt = uuid(), tmode = uuid(), fn = uuid(), c = uuid(), tc = uuid();
+  const g = uuid(), gv = uuid(), ga = uuid(), gr = uuid(), ct = uuid(), len = uuid(), tlen = uuid();
+  const tagsParams = (intent) => ({
+    WFWorkflowActionIdentifier: `com.apple.Notes.${intent}`,
+    WFWorkflowActionParameters: { UUID: uuid(), AppIntentDescriptor: NOTES(intent), notes: attachment(ref(fn, "Note")), tags: attachment(ref(ct, "Tag")) },
+  });
+  return workflow([
+    getValueForKey(kn, "name"),
+    getValueForKey(kt, "tag"),
+    getValueForKey(km, "mode"),
+    getText(tt, text(ref(kt, DV))),
+    getText(tmode, text(ref(km, DV))),
+    findNotesByName(fn, text(ref(kn, DV)), 2),
+    count(c, ref(fn, "Note")),
+    getText(tc, text(ref(c, "Count"))),
+    ifIs(g, "1", ref(tc, "Text")),
+    countChars(len, ref(tt, "Text")),
+    getText(tlen, text(ref(len, "Count"))),
+    ifIs(gv, "0", ref(tlen, "Text")),
+    otherwise(gv),
+    {
+      WFWorkflowActionIdentifier: "com.apple.Notes.CreateTagLinkAction",
+      WFWorkflowActionParameters: { UUID: ct, AppIntentDescriptor: NOTES("CreateTagLinkAction"), name: text(ref(tt, "Text")) },
+    },
+    ifIs(ga, "add", ref(tmode, "Text")),
+    tagsParams("AddTagsToNotesLinkAction"),
+    endIf(ga),
+    ifIs(gr, "remove", ref(tmode, "Text")),
+    tagsParams("RemoveTagsFromNotesLinkAction"),
+    endIf(gr),
+    endIf(gv),
     endIf(g),
     getText(uuid(), text("matches: ", ref(c, "Count"))),
   ]);
@@ -130,4 +191,6 @@ export const NOTES_SHORTCUTS = Object.freeze({
   [SHORTCUT_CREATE]: buildCreate,
   [SHORTCUT_APPEND]: buildAppend,
   [SHORTCUT_READ]: buildRead,
+  [SHORTCUT_PREPEND]: buildPrepend,
+  [SHORTCUT_TAG]: buildTag,
 });

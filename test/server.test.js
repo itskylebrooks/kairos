@@ -39,7 +39,7 @@ test("by default only read tools are listed; writes need KAIROS_WRITE", async ()
   const names = async (env) => new Set((await createServer({ config: cfg(env) }).handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools.map((t) => t.name));
   const READS = ["calendar_calendars", "calendar_read", "reminders_lists", "reminders_read", "contacts_search", "contacts_birthdays", "notes_folders", "notes_list", "notes_search", "notes_read", "music_now", "music_played", "music_top", "music_search", "music_history_status", "music_history_top", "music_history_timeline", "music_playlists", "mail_mailboxes", "mail_unread", "mail_search", "mail_read", "kairos_activity", "kairos_health", "kairos_help"];
   assert.deepEqual(await names({}), new Set(READS));
-  assert.deepEqual(await names({ KAIROS_APPS: "notes", KAIROS_WRITE: "notes" }), new Set(["notes_folders", "notes_list", "notes_search", "notes_read", "notes_create", "notes_append", "notes_move", "notes_move_many", "notes_move_folder_contents", "notes_trash", "notes_replace", "notes_folder_create", "notes_folder_rename", "notes_folder_delete", "kairos_activity", "kairos_health", "kairos_help", "kairos_undo"]));
+  assert.deepEqual(await names({ KAIROS_APPS: "notes", KAIROS_WRITE: "notes" }), new Set(["notes_folders", "notes_list", "notes_search", "notes_read", "notes_create", "notes_append", "notes_edit", "notes_tag", "notes_move", "notes_move_many", "notes_move_folder_contents", "notes_trash", "notes_replace", "notes_folder_create", "notes_folder_rename", "notes_folder_delete", "kairos_activity", "kairos_health", "kairos_help", "kairos_undo"]));
   const all = await names({ KAIROS_WRITE: "calendar,reminders,notes,mail" });
   for (const t of ["calendar_create", "calendar_update", "calendar_delete", "reminders_create", "reminders_update", "reminders_complete", "reminders_delete", "mail_create_draft"]) assert.ok(all.has(t), t);
   assert.deepEqual(await names({ KAIROS_APPS: "messages" }), new Set(["kairos_activity", "kairos_health", "kairos_help"]), "the activity log and the health check are always there; undo only when something may write");
@@ -52,8 +52,8 @@ test("annotations: reads are read only, deletes and updates destructive, creates
     if (/_(read|list|lists|folders|search|calendars|birthdays|now|played|top|playlists|status|timeline|mailboxes|unread|activity|health|help)$/.test(name)) assert.equal(x.readOnlyHint, true, name);
     else assert.equal(x.readOnlyHint, false, name);
   }
-  for (const n of ["calendar_delete", "reminders_delete", "calendar_update", "reminders_update", "notes_replace", "notes_folder_rename", "notes_folder_delete", "kairos_undo"]) assert.equal(a[n].destructiveHint, true, n);
-  for (const n of ["calendar_create", "reminders_create", "notes_create", "notes_append", "notes_move", "notes_move_many", "notes_move_folder_contents", "notes_trash", "notes_folder_create", "reminders_complete", "mail_create_draft"]) assert.equal(a[n].destructiveHint, false, n);
+  for (const n of ["calendar_delete", "reminders_delete", "calendar_update", "reminders_update", "notes_replace", "notes_edit", "notes_folder_rename", "notes_folder_delete", "kairos_undo"]) assert.equal(a[n].destructiveHint, true, n);
+  for (const n of ["calendar_create", "reminders_create", "notes_create", "notes_append", "notes_move", "notes_move_many", "notes_move_folder_contents", "notes_trash", "notes_tag", "notes_folder_create", "reminders_complete", "mail_create_draft"]) assert.equal(a[n].destructiveHint, false, n);
   for (const n of ["notes_move", "notes_move_many", "notes_move_folder_contents"]) assert.equal(a[n].idempotentHint, true, `${n}: moving to where a note already is changes nothing`);
   for (const n of ["calendar_create", "reminders_create", "notes_create", "notes_append"]) assert.equal(a[n].idempotentHint, false, n);
 });

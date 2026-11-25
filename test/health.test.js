@@ -60,7 +60,7 @@ function fixtures(over = {}) {
       { prefix: ["calendar", "list"], output: over.events ?? [{ id: "e1", title: "Kairos Test event" }] },
       { prefix: ["reminders", "lists", "list"], output: over.lists ?? [{ id: "l1", title: "Kairos Test" }] },
     ],
-    shortcuts_list: over.shortcuts ?? ["Some other shortcut", "Kairos: Create Note", "Kairos: Append to Note", "Kairos: Read Note"],
+    shortcuts_list: over.shortcuts ?? ["Some other shortcut", "Kairos: Create Note", "Kairos: Append to Note", "Kairos: Read Note", "Kairos: Prepend to Note", "Kairos: Tag Note"],
     shortcuts: { "Kairos: Read Note": [{ match: { name: "Ada's café list" }, output: "matches: 1\nAda's café list\n" }] },
     agent_loaded: over.agent_loaded ?? true,
   };

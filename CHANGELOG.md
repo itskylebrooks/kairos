@@ -7,6 +7,16 @@
 - New tools `notes_move_many` (up to 50 notes, by id) and `notes_move_folder_contents` (every note of a folder, optionally from all its subfolders, to flatten them; 100 per call): one call and one log entry per batch, undone note by note. If one note in a batch is refused, none is moved.
 - Folders cannot be moved into other folders: Notes breaks a folder that a script moves (it disappears from the sidebar), so Kairos does not offer it. Move the notes instead and delete the empty folder.
 
+**Changing notes**
+- New tool `notes_tag`: add and remove real Notes tags (writing "#tag" as text never made one). One step, logged, undo puts the tags back. `notes_read` now lists a note's tags.
+- `notes_append` can write right under the title (`position: "start"`).
+- New tool `notes_edit`: change one exact passage of a note, like find and replace, with a preview, a private backup and undo. It rebuilds the note the same safe way as `notes_replace`, so the same notes are refused.
+- Two new shortcuts, "Kairos: Prepend to Note" and "Kairos: Tag Note": run `./install.sh` and click Add Shortcut for each.
+- Not possible on macOS 27, because Shortcuts on the Mac refuses those actions: links between notes, inserting under a particular heading, renaming a note without rewriting it, ticking a single checklist item.
+
+**Fixes**
+- **Notes:** `notes_replace` silently removed a note's tags, which scripting cannot see. It now refuses notes with tags, and undoing an append to such a note is refused too.
+
 **Faster Notes**
 - Folder lists, note lists and search read every folder at once instead of one by one: on a library of 580 notes in 62 folders, listing folders went from about 5 s to 0.35 s, and listing or searching notes from about 2 s to under 1 s.
 

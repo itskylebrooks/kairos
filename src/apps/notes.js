@@ -15,7 +15,7 @@ import { runShortcut } from "../lib/shortcuts.js";
 import { fold } from "../lib/text.js";
 import { ADD, DELETE, MOVE, READ, UPDATE, defineTool } from "../lib/tools.js";
 import { escapeInline, noteToMarkdown, parseBridgeItems } from "../lib/notes-html.js";
-import { SHORTCUT_APPEND, SHORTCUT_CREATE, SHORTCUT_READ } from "./notes-shortcuts.js";
+import { SHORTCUT_APPEND, SHORTCUT_CREATE, SHORTCUT_PREPEND, SHORTCUT_READ, SHORTCUT_TAG } from "./notes-shortcuts.js";
 
 const APP = "Notes";
 
@@ -306,18 +306,48 @@ async function liveNotesNamed(name) {
   return all.filter((n) => !byId.get(n.folder)?.deleted);
 }
 
-/** Checklist state through the read shortcut, when the note can be addressed by name. */
-async function bridgeItems(name) {
+/** The note's Body as Shortcuts renders it (checklist marks, tags), when it can be addressed by name. */
+async function bridgeRead(name) {
   const live = await liveNotesNamed(name);
-  if (live.length !== 1) return { items: null, why: `another note has the same title, so checklist state could not be read` };
+  if (live.length !== 1) return { body: null, why: "another note has the same title, so it could not be read through Shortcuts" };
   try {
     const out = await runShortcut(SHORTCUT_READ, { name });
     const m = /^matches: (\d+)\n?([\s\S]*)$/.exec(out);
-    if (!m || m[1] !== "1") return { items: null, why: "the read shortcut could not find the note by its title" };
-    return { items: parseBridgeItems(m[2]), why: null };
+    if (!m || m[1] !== "1") return { body: null, why: "the read shortcut could not find the note by its title" };
+    return { body: m[2], why: null };
   } catch (e) {
-    return { items: null, why: String(e.message || e) };
+    return { body: null, why: String(e.message || e) };
   }
+}
+
+/** Checklist state through the read shortcut. */
+async function bridgeItems(name) {
+  const r = await bridgeRead(name);
+  return r.body === null ? { items: null, why: r.why } : { items: parseBridgeItems(r.body), why: null };
+}
+
+/**
+ * Inline items in a note: tags (and mentions or note links typed in Notes). Scripting shows each
+ * as U+FFFC in the plain text, like attachments, but leaves them out of the HTML and of
+ * attachments(). So a rebuild from HTML or Markdown would drop them (verified on macOS 27).
+ */
+export const inlineObjects = (n) => Math.max(0, (String(n.text ?? "").match(/\uFFFC/g) || []).length - (n.attachments?.length ?? 0));
+
+/** Tags as Shortcuts renders them in a Body ("#name"), in order, without repeats. */
+export function parseTags(body) {
+  const out = [];
+  for (const m of String(body ?? "").matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu)) if (!out.some((t) => t.toLowerCase() === m[1].toLowerCase())) out.push(m[1]);
+  return out;
+}
+
+/** A note's tags (n read with body). sure: every inline item was matched to a tag. */
+async function noteTags(n) {
+  const inline = inlineObjects(n);
+  if (!inline) return { tags: [], sure: true };
+  const r = await bridgeRead(n.name);
+  if (r.body === null) return { tags: null, sure: false, inline, why: r.why };
+  const tags = parseTags(r.body);
+  return { tags, sure: tags.length === inline, inline };
 }
 
 async function readMarkdown(n) {
@@ -504,6 +534,11 @@ async function notesRead({ id, max_chars, offset } = /** @type {any} */ ({})) {
   const out = { ...base, markdown: md.markdown.slice(off, off + max), markdown_chars: md.markdown.length, checklists: md.checklists };
   if (off + max < md.markdown.length) Object.assign(out, { truncated: true, next_offset: off + max });
   if (md.checklist_note) out.checklist_note = md.checklist_note;
+  if (inlineObjects(n)) {
+    const t = await noteTags(n);
+    out.tags = t.tags ?? [];
+    if (!t.sure) out.tags_note = `The note holds ${t.inline} inline item(s) (tags, mentions or note links); ${t.tags ? "not all of them could be matched to tags" : `they could not be read: ${t.why}`}.`;
+  }
   return out;
 }
 
@@ -562,29 +597,31 @@ async function writableNote(id, { body = false } = /** @type {any} */ ({})) {
   return n;
 }
 
-async function appendGuarded(name, markdown) {
-  const out = await runShortcut(SHORTCUT_APPEND, { name, markdown });
+async function appendGuarded(name, markdown, shortcut = SHORTCUT_APPEND) {
+  const out = await runShortcut(shortcut, { name, markdown });
   const m = /matches: (\d+)/.exec(out);
   if (!m) throw new Error(`Append shortcut returned unexpected output: ${out.slice(0, 200)}`);
   if (m[1] !== "1") throw new UserError(`Nothing was written: Shortcuts found ${m[1]} notes titled "${name}", and Kairos only writes when exactly one matches.`);
 }
 
-async function notesAppend({ id, markdown, allow_shared } = /** @type {any} */ ({})) {
+async function notesAppend({ id, markdown, position = "end", allow_shared } = /** @type {any} */ ({})) {
   const md = checkMarkdownInput(markdown).replace(/^\n+|\n+$/g, "");
   if (!md.trim()) throw new UserError("markdown must not be empty.");
+  if (position !== "end" && position !== "start") throw new UserError('position must be "end" or "start".');
+  const atStart = position === "start";
   const n = await writableNote(id, { body: true });
   const folderShared = !!(await folderTree()).byId.get(n.folder)?.shared;
   assertNotShared(n.shared || folderShared, allow_shared, `The note "${n.name}"`);
   // The text before the append is kept, so the append can be undone.
   const old = await readMarkdown(n);
   const backup = writeBackup(n, old);
-  await appendGuarded(n.name, md);
+  await appendGuarded(n.name, md, atStart ? SHORTCUT_PREPEND : SHORTCUT_APPEND);
   const after = await waitFor(async () => { const x = await getNote(id); return x.modified !== n.modified ? x : null; }, 5000);
   const { byId } = await folderTree();
   return {
-    appended: true, characters: md.length, ...summary(after || n, byId),
+    appended: true, position, characters: md.length, ...summary(after || n, byId),
     _journal: {
-      action: "append", target: { kind: "note", id, title: n.name }, summary: `Added ${md.length} characters to the note "${n.name}".`,
+      action: "append", target: { kind: "note", id, title: n.name }, summary: `Added ${md.length} characters ${atStart ? "at the start of" : "to"} the note "${n.name}".`,
       before: { title: n.name, backup }, after: { id, title: (after || n).name, modified: (after || n).modified },
       undo: restorable(n, old, folderShared),
     },
@@ -648,6 +685,99 @@ async function notesTrash({ id, allow_shared } = /** @type {any} */ ({})) {
     },
   };
 }
+
+/* ================= tags ================= */
+
+const TAG_RE = /^[\p{L}\p{N}_-]+$/u, TAGS_MAX = 10;
+const sameTag = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** Tag names: without "#", letters, digits, "-" and "_" (what Notes turns into a tag). */
+function checkTags(list, field) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw new UserError(`${field} must be a list of tag names.`);
+  const out = [];
+  for (const t of list) {
+    const s = String(t ?? "").normalize("NFC").trim().replace(/^#/, "");
+    if (!s) throw new UserError(`${field} holds an empty tag name.`);
+    if (!TAG_RE.test(s)) throw new UserError(`"${t}" is not a tag Notes accepts: letters, digits, "-" and "_" only, no spaces.`);
+    if (s.length > 64) throw new UserError(`The tag "${s.slice(0, 20)}…" is too long (64 characters at most).`);
+    if (!out.some((x) => sameTag(x, s))) out.push(s);
+  }
+  return out;
+}
+
+/** Adds or removes one tag through the guarded shortcut (only when exactly one note has the title). */
+async function tagGuarded(name, tag, mode) {
+  const out = await runShortcut(SHORTCUT_TAG, { name, tag, mode });
+  const m = /matches: (\d+)/.exec(out);
+  if (!m) throw new Error(`Tag shortcut returned unexpected output: ${out.slice(0, 200)}`);
+  if (m[1] !== "1") throw new UserError(`Nothing was changed: Shortcuts found ${m[1]} notes titled "${name}", and Kairos only writes when exactly one matches.`);
+}
+
+/** Every check notes_tag makes, and what it would change, without writing. */
+async function planTag({ id, add, remove, allow_shared } = /** @type {any} */ ({})) {
+  const adds = checkTags(add, "add"), removes = checkTags(remove, "remove");
+  if (!adds.length && !removes.length) throw new UserError("Pass add or remove (or both): lists of tag names.");
+  if (adds.length + removes.length > TAGS_MAX) throw new UserError(`At most ${TAGS_MAX} tags per call.`);
+  const clash = adds.find((t) => removes.some((r) => sameTag(r, t)));
+  if (clash) throw new UserError(`"${clash}" is in both add and remove.`);
+  const n = await writableNote(id, { body: true });
+  const folderShared = !!(await folderTree()).byId.get(n.folder)?.shared;
+  assertNotShared(n.shared || folderShared, allow_shared, `The note "${n.name}"`);
+  const before = await noteTags(n);
+  if (before.tags === null && removes.length) throw new UserError(`The note's tags could not be read (${before.why}), so Kairos does not remove any.`);
+  const has = (t) => !!before.tags?.some((x) => sameTag(x, t));
+  return {
+    n, before,
+    toAdd: adds.filter((t) => !(before.sure && has(t))),
+    toRemove: removes.filter(has),
+    already: adds.filter((t) => before.sure && has(t)),
+    notThere: removes.filter((t) => !has(t)),
+  };
+}
+
+async function notesTag(a = /** @type {any} */ ({})) {
+  const { n, before, toAdd, toRemove, already, notThere } = await planTag(a);
+  const extra = { ...(already.length ? { already_tagged: already } : {}), ...(notThere.length ? { not_on_note: notThere } : {}) };
+  if (!toAdd.length && !toRemove.length) return { changed: false, id: n.id, title: n.name, tags: before.tags, ...extra, message: "Nothing to change.", _journal: false };
+  const done = { added: [], removed: [] };
+  try {
+    for (const t of toAdd) { await tagGuarded(n.name, t, "add"); done.added.push(t); }
+    for (const t of toRemove) { await tagGuarded(n.name, t, "remove"); done.removed.push(t); }
+  } catch (e) {
+    if (!done.added.length && !done.removed.length) throw e;
+    throw new UserError(`${e.message} Already changed before that: ${[...done.added.map((t) => `added #${t}`), ...done.removed.map((t) => `removed #${t}`)].join(", ")}.`);
+  }
+  const after = await getNote(n.id, { body: true });
+  const now = await noteTags(after);
+  const what = [...(toAdd.length ? [`added ${toAdd.map((t) => `#${t}`).join(" ")}`] : []), ...(toRemove.length ? [`removed ${toRemove.map((t) => `#${t}`).join(" ")}`] : [])].join(", ");
+  return {
+    changed: true, id: n.id, title: n.name, added: toAdd, removed: toRemove, tags: now.tags, ...extra,
+    _journal: {
+      action: "tag", target: { kind: "note", id: n.id, title: n.name }, summary: `Tags of the note "${n.name}": ${what}.`,
+      before: { tags: before.tags }, after: { id: n.id, title: n.name, added: toAdd, removed: toRemove, modified: after.modified },
+      undo: { possible: true },
+    },
+  };
+}
+
+// Tags are undone by removing what was added and adding back what was removed.
+registerUndo("notes", "tag", {
+  async preview(e) {
+    const n = await writableNote(e.after.id);
+    return { summary: `On the note "${n.name}": ${[...(e.after.added.length ? [`remove ${e.after.added.map((t) => `#${t}`).join(" ")}`] : []), ...(e.after.removed.length ? [`add back ${e.after.removed.map((t) => `#${t}`).join(" ")}`] : [])].join(", ")}.` };
+  },
+  async run(e) {
+    const n = await writableNote(e.after.id);
+    for (const t of e.after.added) await tagGuarded(n.name, t, "remove");
+    for (const t of e.after.removed) await tagGuarded(n.name, t, "add");
+    const after = await getNote(n.id);
+    return {
+      result: { removed: e.after.added, added: e.after.removed, id: n.id, title: n.name },
+      journal: { action: "tag", target: { kind: "note", id: n.id, title: n.name }, summary: `Put the tags of "${n.name}" back (undo of a tag change).`, before: { added: e.after.added, removed: e.after.removed }, after: { id: n.id, title: n.name, added: e.after.removed, removed: e.after.added, modified: after.modified } },
+    };
+  },
+});
 
 /* ================= bulk moves ================= */
 
@@ -1045,6 +1175,7 @@ async function recreatePlan(e) {
 function restorable(n, old, folderShared = false) {
   if (n.shared || folderShared) return { possible: false, reason: "The note is shared; Kairos does not rewrite shared notes." };
   if (realAttachments(n).length) return { possible: false, reason: "The note has attachments, which cannot be rebuilt from text." };
+  if (inlineObjects(n)) return { possible: false, reason: "The note has tags (or other inline items), which rebuilding it from text would remove. The old text is in the backup." };
   if (old.checklists === "unknown") return { possible: false, reason: "Its checklist ticks could not be read, so restoring would lose them. The old text is in the backup." };
   return { possible: true };
 }
@@ -1151,6 +1282,7 @@ async function planReplace({ id, markdown, title, expected_modified } = /** @typ
   if (n.shared || (await folderTree()).byId.get(n.folder)?.shared) throw new UserError("This note is shared with other people; Kairos does not replace shared notes. Use notes_append instead.");
   const files = realAttachments(n);
   if (files.length) throw new UserError(`This note has ${files.length} attachment(s) that cannot be rebuilt from Markdown, so Kairos does not replace it. Use notes_append instead.`);
+  if (inlineObjects(n)) throw new UserError("This note has tags (or other inline items such as mentions or note links), which rebuilding it from Markdown would remove, so Kairos does not replace or edit it. Use notes_append instead.");
   const newTitle = title === undefined || title === null || title === "" ? n.name : checkTitle(title);
   if (newTitle !== n.name && (await liveNotesNamed(newTitle)).length) {
     throw new UserError(`Another note is already titled "${newTitle}". Choose a unique title.`);
@@ -1227,6 +1359,38 @@ async function notesReplace(a = /** @type {any} */ ({})) {
   };
 }
 
+/* ================= edit one passage ================= */
+
+const clip = (t, n = 160) => (t.length > n ? `${t.slice(0, n)}…` : t);
+
+/** Every check notes_edit makes: notes_replace's, plus an exact, unique passage and readable checklists. */
+async function planEdit({ id, old_text, new_text, expected_modified } = /** @type {any} */ ({})) {
+  if (typeof old_text !== "string" || !old_text) throw new UserError("old_text must be the exact passage to replace, as notes_read shows it in markdown.");
+  if (typeof new_text !== "string") throw new UserError("new_text must be a string (empty to delete the passage).");
+  const oldT = old_text.replace(/\r\n?/g, "\n"), newT = new_text.replace(/\r\n?/g, "\n");
+  if (oldT === newT) throw new UserError("old_text and new_text are the same; nothing would change.");
+  const n = await writableNote(id, { body: true });
+  const md = await readMarkdown(n);
+  if (md.checklists === "unknown") throw new UserError("This note's checklist ticks could not be read, so rebuilding it could lose them. Kairos does not edit it; use notes_append instead.");
+  const hits = md.markdown.split(oldT).length - 1;
+  if (!hits) throw new UserError("old_text was not found. It must match the note's Markdown exactly as notes_read returns it, escapes such as \\* included.");
+  if (hits > 1) throw new UserError(`old_text occurs ${hits} times in the note. Include more of the surrounding text so it occurs exactly once.`);
+  const markdown = md.markdown.replace(oldT, () => newT);
+  const plan = await planReplace({ id, markdown, expected_modified });
+  return { ...plan, oldT, newT, markdown };
+}
+
+async function previewEdit(a = /** @type {any} */ ({})) {
+  const { n, oldT, newT } = await planEdit(a);
+  return { summary: `In the note "${n.name}", replace one passage: "${clip(oldT)}" with ${newT ? `"${clip(newT)}"` : "nothing (delete it)"}. The rest of the note is rebuilt unchanged; the old text is saved to a private backup first.`, note_id: n.id };
+}
+
+async function notesEdit(a = /** @type {any} */ ({})) {
+  const { n, oldT, newT, markdown } = await planEdit(a);
+  const r = await notesReplace({ id: n.id, markdown, expected_modified: a.expected_modified });
+  return { ...r, edited: true, replaced: undefined, _journal: { ...r._journal, summary: `Edited the note "${n.name}": replaced one passage of ${oldT.length} characters with ${newT.length}.` } };
+}
+
 /* ================= tool definitions ================= */
 
 const FOLDER = { type: "string", description: "Folder id, path like \"iCloud/Work/Projects\", or a folder name that is unique. Emoji in folder names may be left out (\"Reading\" finds \"📚 Reading\") when that is unique." };
@@ -1269,7 +1433,7 @@ export const tools = [
   }),
   defineTool({
     name: "notes_read", app: "notes", title: "Read a note", annotations: READ, handler: notesRead,
-    description: "One note as Markdown, in parts of 12000 characters by default (max_chars, offset; the title is returned separately and is not repeated in markdown), with folder, dates, flags and attachment names. Checklist ticks are included when they can be read (checklists: resolved). Pass modified to notes_replace as expected_modified.",
+    description: "One note as Markdown, in parts of 12000 characters by default (max_chars, offset; the title is returned separately and is not repeated in markdown), with folder, dates, flags, attachment names and tags. Checklist ticks are included when they can be read (checklists: resolved). Pass modified to notes_replace as expected_modified.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["id"],
       properties: { id: NOTE_ID, max_chars: { type: "integer", description: "Max characters of markdown (default 12000)." }, offset: { type: "integer", description: "Continue a long note from next_offset." } },
@@ -1285,8 +1449,8 @@ export const tools = [
   }),
   defineTool({
     name: "notes_append", app: "notes", title: "Append to a note", annotations: ADD, handler: notesAppend,
-    description: `Add Markdown at the end of an existing note, keeping everything already in it (checklists, attachments). Refused for locked notes, notes in Recently Deleted, and notes whose title is not unique; shared notes or folders need allow_shared (ask the user first). ${MD}`,
-    inputSchema: { type: "object", additionalProperties: false, required: ["id", "markdown"], properties: { id: NOTE_ID, markdown: { type: "string" }, allow_shared: ALLOW_SHARED } },
+    description: `Add Markdown to an existing note, at the end (default) or with position "start" right under the title, keeping everything already in it (checklists, attachments, tags). Inserting under a particular heading is not possible. Refused for locked notes, notes in Recently Deleted, and notes whose title is not unique; shared notes or folders need allow_shared (ask the user first). ${MD}`,
+    inputSchema: { type: "object", additionalProperties: false, required: ["id", "markdown"], properties: { id: NOTE_ID, markdown: { type: "string" }, position: { type: "string", enum: ["end", "start"], description: "end (default) or start: right under the title." }, allow_shared: ALLOW_SHARED } },
   }),
   defineTool({
     name: "notes_move", app: "notes", title: "Move a note to another folder", annotations: MOVE, handler: notesMove,
@@ -1346,8 +1510,34 @@ export const tools = [
     inputSchema: { type: "object", additionalProperties: false, required: ["folder"], properties: { folder: { type: "string", description: "Folder to delete: id, path, or unique name." }, allow_shared: ALLOW_SHARED } },
   }),
   defineTool({
+    name: "notes_edit", app: "notes", title: "Edit a passage of a note", annotations: UPDATE, handler: notesEdit, preview: previewEdit,
+    description: `Replace one exact passage of a note, like find and replace: old_text must occur exactly once in the note's Markdown as notes_read returns it (escapes included); new_text replaces it (empty deletes it). Needs expected_modified from a fresh notes_read. The note is then rebuilt through the same safe path as notes_replace, with a private backup and undo, so the same refusals apply: locked, shared, attachments, tags, a title that is not unique, and checklists whose ticks cannot be read. ${MD}`,
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["id", "old_text", "new_text", "expected_modified"],
+      properties: {
+        id: NOTE_ID,
+        old_text: { type: "string", description: "The exact passage, copied from notes_read's markdown; must occur exactly once." },
+        new_text: { type: "string", description: "Markdown that replaces it; empty to delete the passage." },
+        expected_modified: { type: "string", description: "The modified value from notes_read; refused if the note changed since." },
+      },
+    },
+  }),
+  defineTool({
+    name: "notes_tag", app: "notes", title: "Add or remove tags on a note", annotations: MOVE, handler: notesTag,
+    description: `Add real Notes tags to a note, or remove them (tag names without "#": letters, digits, "-" and "_", at most ${TAGS_MAX} per call). Writing "#tag" as text does not make a tag; this tool does. Notes shows tags at the end of the note, and notes_read lists them. One step: nothing is lost, the change is logged, and kairos_undo puts the tags back as they were. Refused for locked notes, notes in Recently Deleted, and notes whose title is not unique; shared notes or folders need allow_shared (ask the user first).`,
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["id"],
+      properties: {
+        id: NOTE_ID,
+        add: { type: "array", items: { type: "string" }, description: "Tags to add, e.g. [\"draft\", \"book-notes\"]." },
+        remove: { type: "array", items: { type: "string" }, description: "Tags to remove." },
+        allow_shared: ALLOW_SHARED,
+      },
+    },
+  }),
+  defineTool({
     name: "notes_replace", app: "notes", title: "Replace a note's text", annotations: UPDATE, handler: notesReplace, preview: previewReplace,
-    description: `Replace the whole body of a note with Markdown, in place (same id, folder and creation date). Requires expected_modified from a fresh notes_read. Refused for locked notes, shared notes and notes in a shared folder, notes with attachments, and notes whose title is not unique. The old version is saved to a private backup file first. ${MD}`,
+    description: `Replace the whole body of a note with Markdown, in place (same id, folder and creation date). Requires expected_modified from a fresh notes_read. Refused for locked notes, shared notes and notes in a shared folder, notes with attachments or tags, and notes whose title is not unique. To change one passage, notes_edit is simpler. The old version is saved to a private backup file first. ${MD}`,
     inputSchema: {
       type: "object", additionalProperties: false, required: ["id", "markdown", "expected_modified"],
       properties: {

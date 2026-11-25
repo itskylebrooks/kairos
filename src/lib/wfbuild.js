@@ -109,6 +109,18 @@ export const ifIs = (group, value, variable) => ({
   },
 });
 
+/** Otherwise, inside an If: what runs when the If's condition did not hold. */
+export const otherwise = (group) => ({
+  WFWorkflowActionIdentifier: "is.workflow.actions.conditional",
+  WFWorkflowActionParameters: { UUID: uuid(), GroupingIdentifier: group, WFControlFlowMode: 1 },
+});
+
+/** Count characters of a previous output; its output is named "Count". */
+export const countChars = (id, input) => ({
+  WFWorkflowActionIdentifier: "is.workflow.actions.count",
+  WFWorkflowActionParameters: { Input: attachment(input), WFCountType: "Characters", UUID: id },
+});
+
 /** End If. Its output ("If Result") is the last output of the branch that ran, or nothing. */
 export const endIf = (group, id = uuid()) => ({
   WFWorkflowActionIdentifier: "is.workflow.actions.conditional",

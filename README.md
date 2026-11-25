@@ -37,7 +37,7 @@ or without git: on GitHub click **Code**, then **Download ZIP**, unzip it, and m
 cd ~/kairos && ./install.sh
 ```
 
-It downloads a private Node.js 24 and the EventKit helper (both checksum verified), builds three Kairos shortcuts for Notes and opens them (click **Add Shortcut** for each), runs a self test, asks which apps Kairos may write to and whether to keep a Music play log, backs up Claude's config and adds one `kairos` entry, and finally runs the health check (see Troubleshooting), during which macOS asks for the permissions Kairos needs. Answer a question with `y` and Enter for yes, or just Enter for no.
+It downloads a private Node.js 24 and the EventKit helper (both checksum verified), builds five Kairos shortcuts for Notes and opens them (click **Add Shortcut** for each), runs a self test, asks which apps Kairos may write to and whether to keep a Music play log, backs up Claude's config and adds one `kairos` entry, and finally runs the health check (see Troubleshooting), during which macOS asks for the permissions Kairos needs. Answer a question with `y` and Enter for yes, or just Enter for no.
 
 **3. Quit Claude completely** (Cmd+Q, closing the window is not enough) and open it again.
 
@@ -69,7 +69,7 @@ If a Shortcuts window ever asks you to **pick a note or type text**, click **Can
 | Calendar | `calendar_calendars`, `calendar_read` | `calendar_create`, `calendar_update`, `calendar_delete` |
 | Reminders | `reminders_lists`, `reminders_read` | `reminders_create`, `reminders_update`, `reminders_complete`, `reminders_delete` |
 | Contacts | `contacts_search`, `contacts_birthdays` | none |
-| Notes | `notes_folders`, `notes_list`, `notes_search`, `notes_read` | `notes_create`, `notes_append`, `notes_move`, `notes_move_many`, `notes_move_folder_contents`, `notes_trash`, `notes_replace`, `notes_folder_create`, `notes_folder_rename`, `notes_folder_delete` |
+| Notes | `notes_folders`, `notes_list`, `notes_search`, `notes_read` | `notes_create`, `notes_append`, `notes_edit`, `notes_tag`, `notes_move`, `notes_move_many`, `notes_move_folder_contents`, `notes_trash`, `notes_replace`, `notes_folder_create`, `notes_folder_rename`, `notes_folder_delete` |
 | Mail | `mail_mailboxes`, `mail_unread`, `mail_search`, `mail_read` | `mail_create_draft` (never sends), `mail_trash`, `mail_archive`, `mail_mark` |
 | Music | `music_now`, `music_played`, `music_top`, `music_search`, `music_playlists`, `music_history_status`, `music_history_top`, `music_history_timeline` | none |
 | Kairos | `kairos_activity`, `kairos_health`, `kairos_help` | `kairos_undo` (when any app may write) |
@@ -80,6 +80,7 @@ Limits worth knowing:
 - **Clearing a field** (an event's location, a reminder's notes) is not possible yet; replacing it with new text is.
 - **Mail** must be running (Kairos never opens it). Search looks at subject, sender and recipients within a date range (default the last 30 days), not inside message bodies, and leaves out trash and junk unless asked. Reading returns plain text without quoted history and signatures, in parts of 8,000 characters. Creating a draft shows a Mail window for a moment; replies keep the conversation thread and quote the original. Housekeeping moves up to 10 messages per call to their account's own Trash (found through Mail's combined Trash, so an account with both "Trash" and "Deleted Messages" is never guessed) or Archive (refused when an account has none or several), or marks them read or unread; moved messages get new ids, which the result lists. Nothing is ever deleted permanently: emptying the Trash stays yours.
 - **Notes** are written through Shortcuts so Notes itself turns Markdown into real headings, checklists and tables. Notes shows block quotes and inline code, but reading a note gives them back as plain text, so replacing a note drops that styling. Kairos only changes notes whose title is unique, and `notes_replace` keeps a private backup of the old text in `~/Library/Application Support/Kairos/backups/notes/`. Writing into a shared note or folder needs your explicit agreement, since other people can read it; replacing a shared note, or a note in a shared folder, is refused. Long notes are read in parts.
+- **Changing notes:** `notes_append` adds at the end or right under the title; `notes_edit` changes one exact passage (find and replace) and `notes_replace` the whole text, both rebuilt with a private backup and refused for notes with attachments, tags or checklists whose ticks cannot be read. `notes_tag` adds and removes real tags (writing "#tag" as text does not make one). Not possible on macOS 27: links between notes, inserting under a particular heading, renaming a note without rewriting it, and ticking a single checklist item, because Shortcuts on the Mac refuses those actions.
 - **Notes folders** can be created, renamed (emoji and accents kept exactly) and deleted when they hold no notes; a folder that still holds notes is never deleted, and the answer lists what is inside. Notes can be moved up to 50 at a time, or a whole folder's notes at once (also from its subfolders, to flatten them; 100 per call). Folders themselves cannot be moved into other folders: Notes breaks a folder that a script moves (macOS 27), so Kairos does not offer it.
 - **Large results come in parts.** One result holds at most 20,000 characters, so Claude's context does not fill up with a year of events at once. Lists are split between whole items (events, notes, messages, songs), and one long text, such as a note or an email, is split by characters. Claude asks for the next part only when it needs it.
 
@@ -221,7 +222,7 @@ Everything below applies only to what Kairos' tools do for Claude. Kairos change
 **Claude's approval prompts: your choice.** The Claude app can ask before every tool call, or you choose "Always allow" per tool. Kairos is built so that running it fully autonomously is a reasonable choice:
 
 - **Fully autonomous** ("Always allow" for every Kairos tool, and `./install.sh --confirm off` so Kairos skips its previews too): Claude reads, creates, changes and deletes without asking you. The other safety nets stay in place: Mail can never send or delete permanently, notes are never deleted permanently, and every change is logged and can be undone with "undo that". The remaining risk is text written by someone else (an email, an invitation) talking Claude into a change you did not want; you would see it in the activity log and undo it.
-- **Middle ground:** "Always allow" for the reading and creating tools, and keep the prompt only for tools that change, complete or delete existing things (`*_update`, `*_delete`, `reminders_complete`, `notes_replace`, `notes_trash`, `notes_folder_rename`, `notes_folder_delete`, `kairos_undo`). Those are rare, so the prompt seldom appears.
+- **Middle ground:** "Always allow" for the reading and creating tools, and keep the prompt only for tools that change, complete or delete existing things (`*_update`, `*_delete`, `reminders_complete`, `notes_edit`, `notes_replace`, `notes_trash`, `notes_folder_rename`, `notes_folder_delete`, `kairos_undo`). Those are rare, so the prompt seldom appears.
 
 macOS and the Shortcuts app ask their own questions once (see "Permission prompts"); those are separate from Claude's approvals.
 
@@ -263,7 +264,7 @@ cd ~/kairos && git pull && ./install.sh
 
 1. `./install.sh --music-log off` (if the play log is on).
 2. Remove the `kairos` entry from `~/Library/Application Support/Claude/claude_desktop_config.json` while Claude is quit.
-3. Delete the three **Kairos: …** shortcuts (Create Note, Append to Note, Read Note) in the Shortcuts app.
+3. Delete the five **Kairos: …** shortcuts (Create Note, Append to Note, Read Note, Prepend to Note, Tag Note) in the Shortcuts app.
 4. Delete this folder, and `~/Library/Application Support/Kairos/` if you do not want to keep backups, the activity log and play history.
 
 ## Known limits of 1.0

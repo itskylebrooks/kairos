@@ -4,12 +4,12 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { NOTES_SHORTCUTS, SHORTCUT_APPEND, SHORTCUT_CREATE, SHORTCUT_READ } from "../src/apps/notes-shortcuts.js";
+import { NOTES_SHORTCUTS, SHORTCUT_APPEND, SHORTCUT_CREATE, SHORTCUT_PREPEND, SHORTCUT_READ, SHORTCUT_TAG } from "../src/apps/notes-shortcuts.js";
 import { UserError } from "../src/lib/errors.js";
 import { shortcutError } from "../src/lib/shortcuts.js";
 import { toPlist } from "../src/lib/wfbuild.js";
 
-const WRITES = new Set(["is.workflow.actions.appendnote"]);
+const WRITES = new Set(["is.workflow.actions.appendnote", "com.apple.Notes.CreateTagLinkAction", "com.apple.Notes.AddTagsToNotesLinkAction", "com.apple.Notes.RemoveTagsFromNotesLinkAction"]);
 const actionsOf = (name) => NOTES_SHORTCUTS[name]().WFWorkflowActions;
 
 test("every write action sits inside an If guard", () => {
@@ -95,4 +95,29 @@ test("shortcut failures become messages that say what to do", () => {
   assert.match(m("/usr/bin/shortcuts took longer than 90s and was stopped.").message, /click Cancel/);
   assert.ok(m("took longer than") instanceof UserError);
   assert.ok(!(m("something odd") instanceof UserError));
+});
+
+test("prepend is the append action with operation prepend, guarded like append", () => {
+  const w = actionsOf(SHORTCUT_PREPEND).filter((a) => a.WFWorkflowActionIdentifier === "is.workflow.actions.appendnote");
+  assert.equal(w.length, 1);
+  assert.equal(w[0].WFWorkflowActionParameters.operation, "prepend");
+  assert.equal(actionsOf(SHORTCUT_APPEND).find((a) => a.WFWorkflowActionIdentifier === "is.workflow.actions.appendnote").WFWorkflowActionParameters.operation, undefined);
+  assert.ok(!JSON.stringify(actionsOf(SHORTCUT_PREPEND)).includes('"section"'), "section is never used (it opens a window)");
+});
+
+test("the tag shortcut creates a tag only after checking one match and a non-empty tag (an empty one opens a window)", () => {
+  const acts = actionsOf(SHORTCUT_TAG);
+  const open = [];
+  for (const a of acts) {
+    const p = a.WFWorkflowActionParameters;
+    if (a.WFWorkflowActionIdentifier === "is.workflow.actions.conditional") {
+      if (p.WFControlFlowMode === 0) open.push(p.WFConditionalActionString);
+      else if (p.WFControlFlowMode === 1) open.push(`not ${open.pop()}`);
+      else open.pop();
+    }
+    if (a.WFWorkflowActionIdentifier === "com.apple.Notes.CreateTagLinkAction") assert.deepEqual(open, ["1", "not 0"]);
+    if (/TagsToNotes|TagsFromNotes/.test(a.WFWorkflowActionIdentifier)) assert.equal(open.length, 3);
+  }
+  const counted = acts.find((a) => a.WFWorkflowActionIdentifier === "is.workflow.actions.count" && a.WFWorkflowActionParameters.WFCountType === "Characters");
+  assert.ok(counted, "the tag's length is counted");
 });
