@@ -15,7 +15,13 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 CONFIG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 PRIVATE_NODE="$DIR/runtime/node-kairos"
-NODE_DIST="https://nodejs.org/dist/latest-v24.x"
+# The private Node holds every Automation permission, so it is pinned like the EventKit helper:
+# one version, with the SHA-256 of its archive as published in nodejs.org's SHASUMS256.txt
+# (taken 2026-11-26). To update: change the version and both hashes together.
+NODE_VERSION="v24.21.0"
+NODE_SHA256_ARM64="bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057"
+NODE_SHA256_X64="1462cb3b3046b815cf8ea436d3da450ec1a9f11dac7e5a46b0ada5305d7e8097"
+NODE_DIST="https://nodejs.org/dist/$NODE_VERSION"
 SERVER="$DIR/src/server.js"
 SHORTCUTS_DIR="$DIR/build/shortcuts"
 NOTES_SHORTCUTS=("Kairos: Create Note" "Kairos: Append to Note" "Kairos: Read Note" "Kairos: Prepend to Note" "Kairos: Tag Note")
@@ -77,16 +83,16 @@ say "2. Private Node.js 24"
 if [ -x "$PRIVATE_NODE" ] && [ "$("$PRIVATE_NODE" -p 'process.versions.node.split(".")[0]')" = "24" ]; then
   ok "Already there: $("$PRIVATE_NODE" -v)"
 elif [ "$DRY" = 1 ]; then
-  warn "Would download the official Node.js 24 LTS (dry run)."
+  warn "Would download the official Node.js $NODE_VERSION (dry run)."
 else
-  [ "$(uname -m)" = "arm64" ] && ARCH=arm64 || ARCH=x64
-  echo "  Downloading the official Node.js 24 LTS ($ARCH)"
-  LINE="$(curl -fsSL "$NODE_DIST/SHASUMS256.txt" | grep "darwin-$ARCH.tar.gz\$")"
-  SHA="${LINE%% *}"; FILE="${LINE##* }"
+  if [ "$(uname -m)" = "arm64" ]; then ARCH=arm64 SHA="$NODE_SHA256_ARM64"; else ARCH=x64 SHA="$NODE_SHA256_X64"; fi
+  FILE="node-$NODE_VERSION-darwin-$ARCH.tar.gz"
+  echo "  Downloading the official Node.js $NODE_VERSION ($ARCH)"
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   curl -fsSL -o "$TMP/$FILE" "$NODE_DIST/$FILE"
-  echo "$SHA  $TMP/$FILE" | shasum -a 256 -c - >/dev/null || fail "Checksum mismatch for $FILE; nothing was installed."
+  # Checked against the hash pinned above, not against a checksum file fetched in the same run.
+  echo "$SHA  $TMP/$FILE" | shasum -a 256 -c - >/dev/null || fail "$FILE does not match its pinned checksum; nothing was installed."
   tar -xzf "$TMP/$FILE" -C "$TMP"
   mkdir -p "$DIR/runtime"
   cp "$TMP/${FILE%.tar.gz}/bin/node" "$PRIVATE_NODE"

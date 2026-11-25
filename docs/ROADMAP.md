@@ -26,6 +26,10 @@ What is done, what comes next, and the known limits each step removes. Kept curr
 
 Planned as small releases, in this order. Sizes: S (a day or two), M (about a week), L (several weeks). Each milestone lists what it needs first.
 
+### Notes shortcuts that match the exact title (S)
+
+Shortcuts finds notes by searching titles and text, so Kairos refuses to write to a note whose title words another note mentions (about a third of the notes in one real library). New versions of the write shortcuts should find with a larger limit, keep only results whose name is exactly the title, and write when exactly one remains. Needs a short experiment on macOS 27 and one "Add Shortcut" click per shortcut. Removes the limit "a note is changed only when Shortcuts can tell it apart".
+
 ### Open questions (short experiments)
 
 Answered before the features that depend on them are built, so their design rests on facts:
@@ -66,6 +70,7 @@ A small Swift binary built from this repo, replacing the third party helper (`mc
 
 ## Later
 
+- **A signed helper app instead of a bare Node binary:** today a program running as you can start Kairos' private Node or EventKit helper with its own script and use Kairos' permissions (see the README's known limits). A signed app with the hardened runtime that carries its scripts inside would tie the permissions to code that cannot be handed another script. Large: it changes how Kairos is built and installed.
 - **Music, additive writes:** create a playlist, add library songs, control playback. Never delete.
 - **Music play log backfill:** import the play history from the privacy.apple.com data export, so the log reaches back before logging started.
 - **Notes checklist ticking:** ticking a single checklist item needs a Notes action that Shortcuts on macOS 27 refuses to import; revisit with each macOS release.

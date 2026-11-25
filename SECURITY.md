@@ -20,6 +20,8 @@ Anything that breaks the promises in the README's Security section, for example:
 - Kairos data (activity log, backups, play log) readable by other users,
 - a write that lands somewhere other than the item Kairos was asked to change.
 
+Known limit, not a report: a program already running on the Mac as the user can start Kairos' private Node or its EventKit helper with its own script and use the permissions granted to Kairos (see "Known limits" in the README's Security section). Ideas for closing this without Full Disk Access or new permissions are welcome.
+
 Claude following instructions hidden in third party text is a known risk that Kairos reduces but cannot remove on its own; reports of ways Kairos could reduce it further are welcome too.
 
 ## Supported versions

@@ -17,6 +17,8 @@
 - `mail_search` names mailboxes Mail would not read (`skipped_mailboxes`) instead of leaving them out silently.
 - Mail: a message without a Message-ID header can still be moved or marked, but the change is logged as not undoable, because such a message cannot be found again safely.
 - `calendar_read` and `reminders_read`: search ignores accents like every other search ("cafe" finds "Café", "елка" finds "Ёлка").
+- **Installer: the private Node is pinned.** One Node.js version with its checksum written in `install.sh`, as for the EventKit helper. Before, the newest 24.x and its checksum file came from the same server in the same run, which only caught a broken download.
+- README and SECURITY.md now say plainly that a program already running as you can borrow the permissions granted to Kairos, and what to do about it.
 - `notes_read` reads a note through the read shortcut once, not twice, when it has both lists and tags, and no longer takes ticks or tags from another note.
 
 **Organizing Notes**

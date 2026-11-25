@@ -204,7 +204,7 @@ Everything below applies only to what Kairos' tools do for Claude. Kairos change
 **What Kairos guarantees by itself**, whatever Claude is told:
 
 - **No Full Disk Access, ever.** Kairos uses Apple's scripting and EventKit, which ask for each app separately. Mail data, for example, stays closed to it at the file level.
-- **One private Node binary.** The installer downloads the official Node.js 24 (checksum verified) into `runtime/`, so macOS permissions belong to that binary, not to a Node that other programs share.
+- **One private Node binary.** The installer downloads one pinned version of the official Node.js 24 into `runtime/` and checks it against a checksum written in the installer, so macOS permissions belong to that binary, not to a Node that other programs share. This keeps other Node programs from sharing Kairos' permissions by accident; it does not stop a program that targets Kairos (see "Known limits" below).
 - **stdio only.** Nothing listens on a port, and Kairos makes no network calls while it runs.
 - **Input never becomes code.** All scripts are fixed when Kairos starts and the registry is then sealed; your data reaches them only as JSON. Kairos can start only `osascript`, `shortcuts`, `launchctl` and its EventKit helper, never a shell.
 - **Writes are opt in per app** (`--write`). Without it, an app's write tools do not exist for Claude.
@@ -226,7 +226,7 @@ Everything below applies only to what Kairos' tools do for Claude. Kairos change
 
 macOS and the Shortcuts app ask their own questions once (see "Permission prompts"); those are separate from Claude's approvals.
 
-**Known limits:** invitations someone else sent into one of your own calendars, and reminder lists shared with you, are not marked as `from_others` yet, because the EventKit helper does not report organizers or sharing. Kairos' own EventKit helper (planned) will fix this; see the [roadmap](docs/ROADMAP.md) for this and the other known limits.
+**Known limits:** a program that already runs on your Mac as you can start Kairos' private Node, or its EventKit helper, with a script of its own, and macOS then gives that script what you allowed Kairos: control of Notes, Mail, Contacts, Calendar and Music, and access to Calendars and Reminders. Controlling Mail includes sending. This is the reason Kairos never asks for Full Disk Access, and it applies to the permissions that remain: grant only the apps you use with Kairos (System Settings > Privacy & Security > Automation, entry `node-kairos`), and treat any software you run as you as able to reach what Kairos can reach. Plain Node cannot close this; a signed helper app that carries its scripts inside could, and is on the roadmap. Also: invitations someone else sent into one of your own calendars, and reminder lists shared with you, are not marked as `from_others` yet, because the EventKit helper does not report organizers or sharing. Kairos' own EventKit helper (planned) will fix this; see the [roadmap](docs/ROADMAP.md) for this and the other known limits.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
