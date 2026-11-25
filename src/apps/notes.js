@@ -25,6 +25,11 @@ const DELETED_NAMES = new Set(["Recently Deleted", "Zuletzt gelöscht", "Нед�
 
 /* ================= JXA (static scripts; input arrives as JSON in argv[0]) ================= */
 
+// Folders in bulk: one Apple Event per property for all folders of an account. Asking each
+// folder for its container and notes took about 50 ms per folder (3 s for 60 folders on
+// macOS 27); the bulk forms take about 60 ms in all and return the same (verified 2026-11-25).
+// Each folder's own folders() list goes stale after deletes and moves; the account's flat
+// list and container() stay right, so the tree is built from those.
 const JXA_FOLDERS = defineScript("notes.folders", `
 function run(argv) {
   const N = Application("Notes");
@@ -32,28 +37,42 @@ function run(argv) {
   for (const a of N.accounts()) {
     let def = null;
     try { def = a.defaultFolder().id(); } catch (e) {}
-    out.accounts.push({ id: a.id(), name: a.name(), default_folder: def });
+    const acc = a.id(); // once: every a.id() is an Apple Event
+    out.accounts.push({ id: acc, name: a.name(), default_folder: def });
     const ids = a.folders.id(), names = a.folders.name(), shared = a.folders.shared();
+    let containers = null, noteIds = null;
+    try { containers = a.folders.container.id(); } catch (e) {}
+    try { noteIds = a.folders.notes.id(); } catch (e) {}
     for (let i = 0; i < ids.length; i++) {
-      const f = a.folders.byId(ids[i]);
-      let container = null, count = null;
-      try { container = f.container().id(); } catch (e) {}
-      try { count = f.notes.length; } catch (e) {}
-      out.folders.push({ id: ids[i], name: names[i], shared: shared[i], container: container, account: a.id(), count: count });
+      let container = containers ? containers[i] : null, count = noteIds ? noteIds[i].length : null;
+      if (!containers || !noteIds) {
+        const f = a.folders.byId(ids[i]);
+        if (!containers) try { container = f.container().id(); } catch (e) {}
+        if (!noteIds) try { count = f.notes.length; } catch (e) {}
+      }
+      out.folders.push({ id: ids[i], name: names[i], shared: shared[i], container: container, account: acc, count: count });
     }
   }
   return JSON.stringify(out);
 }`);
 
 // All notes in one bulk read (one Apple Events round trip per property), plus a note to
-// folder map built from each folder's note ids. Bulk container lookups return nothing.
+// folder map built from each folder's note ids (bulk container() on notes returns nothing).
 const JXA_SCAN = defineScript("notes.scan", `
 function run(argv) {
   const o = JSON.parse(argv[0]);
   const N = Application("Notes");
   const want = new Set(o.folders);
   const folderOf = {};
-  for (const fid of o.folders) { try { for (const nid of N.folders.byId(fid).notes.id()) folderOf[nid] = fid; } catch (e) {} }
+  // Every folder's note ids in one call per account; one call per folder only as a fallback.
+  for (const a of N.accounts()) {
+    let fids, nids;
+    try { fids = a.folders.id(); nids = a.folders.notes.id(); } catch (e) { fids = null; }
+    if (!fids) continue;
+    for (let i = 0; i < fids.length; i++) if (want.has(fids[i])) { for (const nid of nids[i]) folderOf[nid] = fids[i]; want.delete(fids[i]); }
+  }
+  for (const fid of want) { try { for (const nid of N.folders.byId(fid).notes.id()) folderOf[nid] = fid; } catch (e) {} }
+  const wanted = new Set(o.folders);
   const all = N.notes;
   const ids = all.id(), names = all.name(), cd = all.creationDate(), md = all.modificationDate(), pw = all.passwordProtected(), sh = all.shared();
   const pt = o.text === "none" ? null : all.plaintext();
@@ -61,7 +80,7 @@ function run(argv) {
   const out = [];
   for (let i = 0; i < ids.length; i++) {
     const fid = folderOf[ids[i]];
-    if (!fid || !want.has(fid)) continue;
+    if (!fid || !wanted.has(fid)) continue;
     let t = pt ? pt[i] || "" : null;
     if (pw[i]) t = null;
     else if (t !== null && o.text === "preview") t = t.slice(0, 400);
