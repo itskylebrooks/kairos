@@ -14,7 +14,7 @@
     "check": "npm test && npm run typecheck"
   },
   "devDependencies": {
-    "@types/node": "24.19.4",
+    "@types/node": "24.19.5",
     "typescript": "5.9.3"
   },
   "license": "MIT"
